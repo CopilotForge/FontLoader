@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { confirm, open } from "@tauri-apps/plugin-dialog";
@@ -41,13 +41,16 @@ const selectedPaths = ref<Set<string>>(new Set());
 const searchTerm = ref("");
 const busy = ref(false);
 const initializing = ref(false);
-const actionsBlocked = computed(() => initializing.value || busy.value);
 const operationErrors = ref<OperationError[]>([]);
 const statusMessage = ref("");
 const statusTone = ref<"success" | "warning" | "error">("success");
 type OperationProgress = Omit<BatchProgress, "id"> & { id?: number };
 const operationProgress = ref<OperationProgress | null>(null);
 const exitErrors = ref<OperationError[]>([]);
+const exitDecisionPending = computed(() => exitErrors.value.length > 0);
+const actionsBlocked = computed(() => initializing.value || busy.value || exitDecisionPending.value);
+const exitDialog = ref<HTMLDialogElement>();
+const retryButton = ref<HTMLButtonElement>();
 const exitRetryError = ref("");
 const exitSessionSaveFailed = computed(() =>
   exitErrors.value.some(error => error.code === "session_log_failed"),
@@ -72,6 +75,8 @@ let statusDismissTimer: number | undefined;
 let dropNoticeTimer: number | undefined;
 let batchInvocationActive = false;
 let completedBatchId = 0;
+
+watch(exitDialog, dialog => dialog?.showModal(), { flush: "post" });
 
 watch(sortMode, nextSortMode => {
   localStorage.setItem("font-loader-sort", nextSortMode);
@@ -398,6 +403,9 @@ function handleDragLeave() {
 
 async function handleDragDrop(payload: DragDropPayload) {
   dragActive.value = false;
+  if (exitDecisionPending.value) {
+    return;
+  }
   if (actionsBlocked.value) {
     showDropNotice("当前正在处理字体，暂时无法导入，请稍后再试");
     return;
@@ -479,6 +487,8 @@ async function retryExit(force: boolean) {
   } finally {
     busy.value = false;
     operationProgress.value = null;
+    await nextTick();
+    retryButton.value?.focus();
   }
 }
 
@@ -580,7 +590,7 @@ onUnmounted(() => {
 
 <template>
   <div class="app-shell">
-    <div v-if="dragActive" class="drop-overlay" :class="{ 'is-blocked': actionsBlocked }">
+    <div v-if="dragActive && !exitDecisionPending" class="drop-overlay" :class="{ 'is-blocked': actionsBlocked }">
       <section class="drop-guide" role="status" aria-live="polite">
         <AlertTriangle v-if="actionsBlocked" :size="30" />
         <FilePlus2 v-else :size="30" />
@@ -792,31 +802,35 @@ onUnmounted(() => {
       </section>
     </main>
 
-    <div v-if="exitErrors.length" class="dialog-backdrop" role="presentation">
-      <section class="exit-dialog" role="dialog" aria-modal="true" aria-labelledby="exit-dialog-title">
-        <AlertTriangle :size="22" />
-        <div>
-          <h2 id="exit-dialog-title">
-            {{ exitSessionSaveFailed ? "退出前会话保存失败" : "部分字体卸载失败" }}
-          </h2>
-          <ul>
-            <li v-for="error in exitErrors" :key="`${error.path}-${error.code}`">
-              <strong>{{ error.path || "会话日志" }}</strong>
-              <span>{{ error.message }}</span>
-            </li>
-          </ul>
-          <p v-if="exitRetryError" class="exit-retry-error" role="alert">{{ exitRetryError }}</p>
-          <div class="dialog-actions">
-            <button class="button button-secondary" type="button" :disabled="actionsBlocked" @click="retryExit(true)">
-              仍然退出
-            </button>
-            <button class="button button-primary" type="button" :disabled="actionsBlocked" @click="retryExit(false)">
-              <RotateCcw :size="16" />
-              {{ exitSessionSaveFailed ? "重试退出" : "重试卸载" }}
-            </button>
-          </div>
+    <dialog
+      v-if="exitDecisionPending"
+      ref="exitDialog"
+      class="exit-dialog"
+      aria-labelledby="exit-dialog-title"
+      @cancel.prevent
+    >
+      <AlertTriangle :size="22" />
+      <div>
+        <h2 id="exit-dialog-title">
+          {{ exitSessionSaveFailed ? "退出前会话保存失败" : "部分字体卸载失败" }}
+        </h2>
+        <ul>
+          <li v-for="error in exitErrors" :key="`${error.path}-${error.code}`">
+            <strong>{{ error.path || "会话日志" }}</strong>
+            <span>{{ error.message }}</span>
+          </li>
+        </ul>
+        <p v-if="exitRetryError" class="exit-retry-error" role="alert">{{ exitRetryError }}</p>
+        <div class="dialog-actions">
+          <button class="button button-secondary" type="button" :disabled="busy" @click="retryExit(true)">
+            仍然退出
+          </button>
+          <button ref="retryButton" class="button button-primary" type="button" autofocus :disabled="busy" @click="retryExit(false)">
+            <RotateCcw :size="16" />
+            {{ exitSessionSaveFailed ? "重试退出" : "重试卸载" }}
+          </button>
         </div>
-      </section>
-    </div>
+      </div>
+    </dialog>
   </div>
 </template>

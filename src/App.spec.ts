@@ -812,6 +812,36 @@ describe("App", () => {
     });
   });
 
+  it("blocks font operations and native drops while waiting for an exit decision", async () => {
+    mockInitial({
+      fonts: [font],
+      restoreCandidates: [font.canonicalPath],
+      exitErrors: [{ path: "", code: "session_log_failed", message: "保存会话失败" }],
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+
+    const dialog = wrapper.get("dialog.exit-dialog[open]");
+    expect(dialog.get("button[autofocus]").text()).toBe("重试退出");
+    const cancel = new Event("cancel", { cancelable: true });
+    dialog.element.dispatchEvent(cancel);
+    expect(cancel.defaultPrevented).toBe(true);
+    for (const selector of [".header-actions .button-primary", '[data-testid="load-last-fonts"]', ".row-action"]) {
+      expect(wrapper.get(selector).attributes("disabled")).toBeDefined();
+    }
+
+    const handlers = new Map(listen.mock.calls.map(([event, handler]) => [event, handler]));
+    handlers.get("tauri://drag-enter")();
+    handlers.get("tauri://drag-over")();
+    await flushPromises();
+    expect(wrapper.find(".drop-overlay").exists()).toBe(false);
+    handlers.get("tauri://drag-drop")({ payload: { paths: [font.canonicalPath] } });
+    await flushPromises();
+    expect(wrapper.find(".drop-notice").exists()).toBe(false);
+    expect(invoke.mock.calls.map(([command]) => command)).not.toContain("load_fonts");
+    wrapper.unmount();
+  });
+
   it("shows exit retry errors alongside the original failure and supports force exit", async () => {
     mockInitial({
       ...emptySnapshot(),
@@ -826,7 +856,7 @@ describe("App", () => {
     const wrapper = mount(App);
     await flushPromises();
 
-    const dialog = wrapper.get("[role='dialog']");
+    const dialog = wrapper.get("dialog.exit-dialog[open]");
     expect(dialog.text()).toContain("部分字体卸载失败");
     invoke.mockRejectedValueOnce(new Error("无法请求退出"));
     const retry = dialog.get(".dialog-actions .button-primary");
@@ -851,7 +881,7 @@ describe("App", () => {
     await flushPromises();
 
     expect(invoke).toHaveBeenCalledWith("request_exit", { force: true });
-    expect(wrapper.find("[role='dialog']").exists()).toBe(false);
+    expect(wrapper.find("dialog.exit-dialog").exists()).toBe(false);
     wrapper.unmount();
   });
 });
