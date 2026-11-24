@@ -1,7 +1,7 @@
 use crate::{
     font::{broadcast_font_change, parse_font, register_font, unregister_font},
     models::{AppSnapshot, BatchResult, ExitResult, FontEntry, OperationError},
-    session::SessionFiles,
+    session::{ActiveLog, SessionFiles},
 };
 use chrono::Utc;
 use std::{
@@ -116,7 +116,8 @@ impl FontCore {
             .values()
             .map(|entry| entry.canonical_path.clone())
             .collect::<Vec<_>>();
-        let mut active_log_needs_cleanup = false;
+        let mut active_log: Option<ActiveLog> = None;
+        let mut needs_snapshot = false;
         let mut completed = 0;
 
         for requested_path in paths {
@@ -152,7 +153,17 @@ impl FontCore {
                     }
                 };
                 active_paths.push(canonical_path.clone());
-                if let Err(error) = self.session.write_active(&active_paths) {
+                let saved = if let Some(log) = &mut active_log {
+                    needs_snapshot = true;
+                    log.append(&canonical_path)
+                } else {
+                    self.session.start_active_batch(&active_paths).map(|log| {
+                        active_log = Some(log);
+                        needs_snapshot = false;
+                    })
+                };
+                if let Err(error) = saved {
+                    active_log = None;
                     active_paths.pop();
                     result.errors.push(operation_error(
                         canonical_path,
@@ -161,10 +172,10 @@ impl FontCore {
                     ));
                     break 'item;
                 }
-                active_log_needs_cleanup = false;
                 if let Err(message) = register_font(&canonical) {
+                    active_log = None;
                     active_paths.pop();
-                    active_log_needs_cleanup = true;
+                    needs_snapshot = true;
                     result.errors.push(operation_error(
                         canonical_path,
                         "system_load_failed",
@@ -192,6 +203,7 @@ impl FontCore {
             progress(completed);
         }
 
+        drop(active_log);
         let remaining = data
             .restore_candidates
             .iter()
@@ -202,7 +214,7 @@ impl FontCore {
             .cloned()
             .collect::<Vec<_>>();
         let candidates_changed = remaining.len() != data.restore_candidates.len();
-        let saved = if active_log_needs_cleanup {
+        let saved = if needs_snapshot {
             self.session.write_active(&active_paths)
         } else {
             Ok(())
@@ -535,11 +547,12 @@ mod tests {
         const TEST_DIRECTORY: &str = "FONTLOADER_INTERRUPTED_BATCH_TEST_DIRECTORY";
         if let Some(root) = std::env::var_os(TEST_DIRECTORY).map(PathBuf::from) {
             let core = FontCore::new(root.join("state")).unwrap();
-            let paths = ["first.ttf", "second.ttf"]
+            let paths = ["first.ttf", "second.ttf", "third.ttf"]
                 .map(|name| root.join(name).to_string_lossy().into_owned());
             core.load_fonts_with_progress(paths.into(), |completed| {
-                assert_eq!(completed, 1);
-                std::process::exit(0);
+                if completed == 2 {
+                    std::process::exit(0);
+                }
             });
             panic!("批次未中断");
         }
@@ -556,11 +569,14 @@ mod tests {
             .unwrap();
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        let first = root.join("first.ttf");
-        fs::copy(&source, &first).unwrap();
-        fs::copy(source, root.join("second.ttf")).unwrap();
-        let first = dunce::canonicalize(first).unwrap();
-        let first_path = first.to_string_lossy().into_owned();
+        let paths = ["first.ttf", "second.ttf", "third.ttf"].map(|name| {
+            let path = root.join(name);
+            fs::copy(&source, &path).unwrap();
+            dunce::canonicalize(path)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        });
         let state_dir = root.join("state");
         let files = SessionFiles::new(state_dir.clone()).unwrap();
 
@@ -581,15 +597,21 @@ mod tests {
 
         let active = files.read_active().unwrap();
         let core = FontCore::new(state_dir).unwrap();
-        assert!(super::unregister_font(&first).is_err());
-        assert_eq!(active, [first_path.clone()]);
-        assert_eq!(core.snapshot().restore_candidates, [first_path.clone()]);
+        for path in &paths[..2] {
+            assert!(super::unregister_font(path.as_ref()).is_err());
+        }
+        assert_eq!(active, paths[..2]);
+        assert_eq!(core.snapshot().restore_candidates, paths[..2]);
         assert!(files.read_active().unwrap().is_empty());
-        assert_eq!(files.read_last().unwrap(), [first_path]);
+        assert_eq!(files.read_last().unwrap(), paths[..2]);
 
         let restored = core.restore_last_session_with_progress(|_| {});
+        let compacted: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("state/active-session.json")).unwrap())
+                .unwrap();
+        assert_eq!(compacted["paths"], serde_json::json!(paths[..2]));
         let unloaded = core.unload_fonts_with_progress(restored.changed.clone(), |_| {});
-        assert_eq!(restored.changed.len(), 1);
+        assert_eq!(restored.changed.len(), 2);
         assert!(restored.errors.is_empty());
         assert!(unloaded.errors.is_empty());
     }
