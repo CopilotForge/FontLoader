@@ -628,10 +628,12 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_font_files_load_and_unload() {
+    fn windows_font_files_load_and_unload_after_a_truncated_collection() {
         let fonts_dir = PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("Fonts");
         let directory = tempfile::tempdir().unwrap();
         let core = FontCore::new(directory.path().join("state")).unwrap();
+        let truncated = directory.path().join("truncated.ttc");
+        fs::write(&truncated, b"ttcf\x00\x01\x00\x00\x00\x00\x00\x01").unwrap();
         let mut tested_formats = Vec::new();
 
         for extension in ["ttf", "otf", "ttc"] {
@@ -650,9 +652,11 @@ mod tests {
             let destination = directory.path().join(format!("sample.{extension}"));
             fs::copy(source, &destination).unwrap();
 
-            let loaded = core
-                .load_fonts_with_progress(vec![destination.to_string_lossy().into_owned()], |_| {});
-            assert!(loaded.errors.is_empty(), "{extension}: {:?}", loaded.errors);
+            let paths = [&truncated, &destination].map(|path| path.to_string_lossy().into_owned());
+            let loaded = core.load_fonts_with_progress(paths.into(), |_| {});
+            assert_eq!(loaded.errors.len(), 1, "{extension}: {:?}", loaded.errors);
+            assert_eq!(loaded.errors[0].code, "invalid_font");
+            assert_eq!(loaded.errors[0].message, "TTC 字体面偏移表不完整");
             assert_eq!(loaded.changed.len(), 1);
 
             let unloaded = core.unload_fonts_with_progress(loaded.changed.clone(), |_| {});

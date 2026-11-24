@@ -25,17 +25,28 @@ pub fn validate_extension(path: &Path) -> Result<FontFormat, String> {
 pub fn parse_font(path: &Path) -> Result<ParsedFont, String> {
     let format = validate_extension(path)?;
     let data = fs::read(path).map_err(|error| error.to_string())?;
-    let face_count = ttf_parser::fonts_in_collection(&data).unwrap_or(1);
+    const TTC_OFFSETS_START: usize = 12;
+    let face_count = match ttf_parser::fonts_in_collection(&data) {
+        Some(0) => return Err("TTC 未包含字体面".to_string()),
+        Some(count) if count as usize > data.len().saturating_sub(TTC_OFFSETS_START) / 4 => {
+            return Err("TTC 字体面偏移表不完整".to_string());
+        }
+        Some(count) => count,
+        None => 1,
+    };
     let fallback_family = path
         .file_stem()
         .and_then(|value| value.to_str())
         .unwrap_or("未知字体")
         .to_string();
-    let mut faces = Vec::with_capacity(face_count as usize);
+    let mut faces = Vec::new();
 
     for index in 0..face_count {
         let face = ttf_parser::Face::parse(&data, index)
             .map_err(|error| format!("无法解析字体面 {index}: {error:?}"))?;
+        faces
+            .try_reserve(1)
+            .map_err(|_| "内存不足，无法保存字体面信息".to_string())?;
         let mut family_names: Vec<_> = face
             .names()
             .into_iter()
