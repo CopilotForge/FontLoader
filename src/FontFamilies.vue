@@ -3,7 +3,7 @@ import { computed, onUnmounted, ref } from "vue";
 import { Check, ChevronDown, ChevronUp, Copy } from "lucide-vue-next";
 import type { FontEntry } from "./types";
 
-const props = defineProps<{ font: FontEntry; searchTerm: string }>();
+const props = defineProps<{ font: FontEntry; matchingFamilies?: ReadonlySet<string> }>();
 const expanded = ref(false);
 const copiedKey = ref<string | null>(null);
 const copyMessage = ref("");
@@ -21,10 +21,13 @@ const families = computed(() => {
   }
   return [...groups].map(([name, styles]) => ({ name, styles: [...styles] }));
 });
-const showAll = computed(() => expanded.value || !!props.searchTerm.trim());
-const visibleFamilies = computed(() =>
-  showAll.value ? families.value : families.value.slice(0, 2),
-);
+const visibleFamilies = computed(() => {
+  const matches = props.matchingFamilies;
+  if (matches) {
+    return families.value.filter(family => matches.has(family.name));
+  }
+  return expanded.value ? families.value : families.value.slice(0, 2);
+});
 
 async function copyFamily(name: string) {
   window.clearTimeout(copyTimer);
@@ -82,7 +85,7 @@ onUnmounted(() => window.clearTimeout(copyTimer));
         </li>
       </ul>
       <button
-        v-if="families.length > 2 && !searchTerm.trim()"
+        v-if="families.length > 2 && !matchingFamilies"
         class="text-button collection-toggle"
         type="button"
         :aria-expanded="expanded"

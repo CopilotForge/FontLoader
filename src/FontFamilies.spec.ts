@@ -31,7 +31,7 @@ describe("FontFamilies", () => {
   afterEach(() => vi.useRealTimers());
 
   it("groups TTC faces by exact family name and preserves unique styles", () => {
-    const wrapper = mount(FontFamilies, { props: { font, searchTerm: "" } });
+    const wrapper = mount(FontFamilies, { props: { font } });
 
     expect(wrapper.get(".collection-count").text()).toBe("4 个字体族 · 6 个字体面");
     expect(wrapper.findAll(".family-name").map(row => row.text())).toEqual([
@@ -45,7 +45,7 @@ describe("FontFamilies", () => {
   });
 
   it("expands and collapses the remaining families", async () => {
-    const wrapper = mount(FontFamilies, { props: { font, searchTerm: "" } });
+    const wrapper = mount(FontFamilies, { props: { font } });
 
     expect(wrapper.get(".collection-toggle").text()).toBe("展开其余 2 个字体族");
     expect(wrapper.get(".collection-toggle").attributes("aria-expanded")).toBe("false");
@@ -65,7 +65,7 @@ describe("FontFamilies", () => {
       ["Example Sans", "思源黑体", "Example Serif"].slice(0, count).includes(face.family),
     );
     const wrapper = mount(FontFamilies, {
-      props: { font: { ...font, faces }, searchTerm: "" },
+      props: { font: { ...font, faces } },
     });
 
     expect(wrapper.findAll(".family-row")).toHaveLength(Math.min(count, 2));
@@ -81,22 +81,23 @@ describe("FontFamilies", () => {
   });
 
   it("reveals families beyond the preview when searching", async () => {
-    const wrapper = mount(FontFamilies, { props: { font, searchTerm: "" } });
+    const wrapper = mount(FontFamilies, { props: { font } });
 
-    await wrapper.setProps({ searchTerm: "Example Mono" });
-    expect(wrapper.findAll(".family-name").map(row => row.text())).toContain("Example Mono");
+    await wrapper.setProps({ matchingFamilies: new Set(["Example Mono"]) });
+    expect(wrapper.findAll(".family-name").map(row => row.text())).toEqual(["Example Mono"]);
     expect(wrapper.find(".collection-toggle").exists()).toBe(false);
-    await wrapper.setProps({ searchTerm: "" });
+    await wrapper.setProps({ matchingFamilies: undefined });
     expect(wrapper.findAll(".family-row")).toHaveLength(2);
     wrapper.unmount();
   });
 
   it("preserves the expanded state after clearing search", async () => {
-    const wrapper = mount(FontFamilies, { props: { font, searchTerm: "" } });
+    const wrapper = mount(FontFamilies, { props: { font } });
 
     await wrapper.get(".collection-toggle").trigger("click");
-    await wrapper.setProps({ searchTerm: "Example Mono" });
-    await wrapper.setProps({ searchTerm: "" });
+    await wrapper.setProps({ matchingFamilies: new Set(["Example Mono"]) });
+    expect(wrapper.findAll(".family-row")).toHaveLength(1);
+    await wrapper.setProps({ matchingFamilies: undefined });
     expect(wrapper.findAll(".family-row")).toHaveLength(4);
     expect(wrapper.get(".collection-toggle").attributes("aria-expanded")).toBe("true");
     wrapper.unmount();
@@ -109,7 +110,7 @@ describe("FontFamilies", () => {
       { family: "DFShuaShuaW7-B5", familyAliases: ["華康刷刷體W7"], style: "Bold" },
     ];
     const wrapper = mount(FontFamilies, {
-      props: { font: { ...font, faces }, searchTerm: "" },
+      props: { font: { ...font, faces } },
     });
 
     expect(wrapper.get(".collection-count").text()).toBe("1 个字体族 · 2 个字体面");
@@ -127,7 +128,7 @@ describe("FontFamilies", () => {
   });
 
   it("does not offer a copy-all action for TTC collections", async () => {
-    const wrapper = mount(FontFamilies, { props: { font, searchTerm: "" } });
+    const wrapper = mount(FontFamilies, { props: { font } });
 
     expect(wrapper.find(".copy-all").exists()).toBe(false);
     await wrapper.get(".collection-toggle").trigger("click");
@@ -138,7 +139,7 @@ describe("FontFamilies", () => {
 
   it("shows a manual-copy instruction if the clipboard rejects the write", async () => {
     writeText.mockRejectedValue(new Error("Clipboard unavailable"));
-    const wrapper = mount(FontFamilies, { props: { font, searchTerm: "" } });
+    const wrapper = mount(FontFamilies, { props: { font } });
 
     await wrapper.get(".copy-family").trigger("click");
     await flushPromises();
@@ -155,7 +156,6 @@ describe("FontFamilies", () => {
     const wrapper = mount(FontFamilies, {
       props: {
         font: { ...font, format: "TTF", faces: [font.faces[0]] },
-        searchTerm: "",
       },
     });
 

@@ -437,7 +437,7 @@ describe("App", () => {
     expect(wrapper.findAll(".family-name").map(row => row.text())).not.toContain("Hidden Family");
     await wrapper.get('input[type="search"]').setValue("localized name");
     expect(wrapper.findAll('[data-testid="font-row"]')).toHaveLength(1);
-    expect(wrapper.findAll(".family-name").map(row => row.text())).toContain("Hidden Family");
+    expect(wrapper.findAll(".family-name").map(row => row.text())).toEqual(["Hidden Family"]);
     expect(wrapper.text()).not.toContain("Localized Name");
     invoke.mockResolvedValue(batchCompletion({
       snapshot: { ...emptySnapshot(), fonts: [font] },
@@ -452,6 +452,42 @@ describe("App", () => {
       paths: [collection.canonicalPath],
     });
     expect(wrapper.text()).toContain("没有匹配的字体");
+    wrapper.unmount();
+  });
+
+  it("keeps TTC previews for file searches and shows the families matching a style", async () => {
+    const collection = {
+      ...font,
+      canonicalPath: "C:\\Archive\\Mono Collection.ttc",
+      fileName: "Mono Collection.ttc",
+      format: "TTC" as const,
+      faces: [
+        { family: "Sans", familyAliases: [], style: "Regular" },
+        { family: "Serif", familyAliases: [], style: "Light" },
+        { family: "Mono", familyAliases: [], style: "Regular" },
+        { family: "Mono", familyAliases: [], style: "Bold" },
+      ],
+    };
+    mockInitial({ ...emptySnapshot(), fonts: [collection] });
+    const wrapper = mount(App);
+    await flushPromises();
+
+    const search = wrapper.get('input[type="search"]');
+    const names = () => wrapper.findAll(".family-name").map(row => row.text());
+    for (const term of [" TTC ", "collection", "archive"]) {
+      await search.setValue(term);
+      expect(names()).toEqual(["Sans", "Serif"]);
+      expect(wrapper.get(".collection-toggle").attributes("aria-expanded")).toBe("false");
+    }
+    await wrapper.get(".collection-toggle").trigger("click");
+    expect(names()).toEqual(["Sans", "Serif", "Mono"]);
+    await search.setValue("REGULAR");
+    expect(names()).toEqual(["Sans", "Mono"]);
+    await search.setValue("mono");
+    expect(names()).toEqual(["Mono"]);
+    expect(wrapper.get(".family-styles").text()).toBe("Regular · Bold");
+    await search.setValue("");
+    expect(names()).toEqual(["Sans", "Serif", "Mono"]);
     wrapper.unmount();
   });
 

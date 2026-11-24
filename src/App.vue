@@ -81,20 +81,26 @@ type IndexedFont = {
   font: FontEntry;
   nameKey: string;
   loadedAtMillis: number;
-  searchFields: string[];
+  fileFields: string[];
+  faceFields: { family: string; fields: string[] }[];
 };
+
+type FontSearchResult = IndexedFont & { matchingFamilies?: Set<string> };
 
 const indexedFonts = computed<IndexedFont[]>(() =>
   snapshot.value.fonts.map(font => ({
     font,
     nameKey: font.faces.map(face => `${face.family} · ${face.style}`).join("；"),
     loadedAtMillis: Date.parse(font.loadedAt),
-    searchFields: [
-      font.fileName,
-      font.canonicalPath,
-      font.format,
-      ...font.faces.flatMap(face => [face.family, ...face.familyAliases, face.style]),
-    ].map(value => value.toLocaleLowerCase()),
+    fileFields: [font.fileName, font.canonicalPath, font.format].map(value =>
+      value.toLocaleLowerCase(),
+    ),
+    faceFields: font.faces.map(face => ({
+      family: face.family,
+      fields: [face.family, ...face.familyAliases, face.style].map(value =>
+        value.toLocaleLowerCase(),
+      ),
+    })),
   })),
 );
 
@@ -114,14 +120,26 @@ function compareFontName(left: IndexedFont, right: IndexedFont) {
     : nameCollator.compare(left.font.canonicalPath, right.font.canonicalPath);
 }
 
-const filteredFonts = computed(() => {
+const filteredFonts = computed<FontSearchResult[]>(() => {
   const term = searchTerm.value.trim().toLocaleLowerCase();
   if (!term) {
     return indexedFonts.value;
   }
-  return indexedFonts.value.filter(({ searchFields }) =>
-    searchFields.some(value => value.includes(term)),
-  );
+  const results: FontSearchResult[] = [];
+  for (const entry of indexedFonts.value) {
+    const matchingFamilies = new Set<string>();
+    for (const { family, fields } of entry.faceFields) {
+      if (fields.some(value => value.includes(term))) {
+        matchingFamilies.add(family);
+      }
+    }
+    if (matchingFamilies.size) {
+      results.push({ ...entry, matchingFamilies });
+    } else if (entry.fileFields.some(value => value.includes(term))) {
+      results.push(entry);
+    }
+  }
+  return results;
 });
 
 const sortedFonts = computed(() => {
@@ -706,7 +724,7 @@ onUnmounted(() => {
         </div>
 
         <div
-          v-for="{ font } in sortedFonts"
+          v-for="{ font, matchingFamilies } in sortedFonts"
           :key="font.canonicalPath"
           class="font-row"
           data-testid="font-row"
@@ -717,7 +735,7 @@ onUnmounted(() => {
             :aria-label="`选择 ${font.fileName}`"
             @change="setSelection(font.canonicalPath, ($event.target as HTMLInputElement).checked)"
           />
-          <FontFamilies :font="font" :search-term="searchTerm" />
+          <FontFamilies :font="font" :matching-families="matchingFamilies" />
           <time :datetime="font.loadedAt">{{ loadedTime(font.loadedAt) }}</time>
           <button
             class="icon-button row-action"
