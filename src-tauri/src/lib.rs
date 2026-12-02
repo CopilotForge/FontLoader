@@ -113,7 +113,10 @@ fn set_language(
         .map(|_| tray_menu(&app, language))
         .transpose()
         .map_err(|error| error.to_string())?;
-    let app_data_dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| error.to_string())?;
     language
         .save(&app_data_dir)
         .map_err(|error| error.to_string())?;
