@@ -1,13 +1,20 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from "vue";
 import { Check, ChevronDown, ChevronUp, Copy } from "lucide-vue-next";
+import type { Messages } from "./language";
 import type { FontEntry } from "./types";
 
-const props = defineProps<{ font: FontEntry; searchTerm: string }>();
+const props = defineProps<{
+  font: FontEntry;
+  matchingFamilies?: ReadonlySet<string>;
+  text: Messages;
+}>();
 const expanded = ref(false);
 const copiedKey = ref<string | null>(null);
-const copyMessage = ref("");
 const copyFailed = ref(false);
+const copyMessage = computed(() =>
+  copyFailed.value ? props.text.copyFailed : copiedKey.value ? props.text.copiedFamily(copiedKey.value) : "",
+);
 const copying = ref(false);
 let copyTimer: number | undefined;
 
@@ -21,28 +28,27 @@ const families = computed(() => {
   }
   return [...groups].map(([name, styles]) => ({ name, styles: [...styles] }));
 });
-const showAll = computed(() => expanded.value || !!props.searchTerm.trim());
-const visibleFamilies = computed(() =>
-  showAll.value ? families.value : families.value.slice(0, 2),
-);
+const visibleFamilies = computed(() => {
+  const matches = props.matchingFamilies;
+  if (matches) {
+    return families.value.filter(family => matches.has(family.name));
+  }
+  return expanded.value ? families.value : families.value.slice(0, 2);
+});
 
 async function copyFamily(name: string) {
   window.clearTimeout(copyTimer);
   copying.value = true;
   copiedKey.value = null;
-  copyMessage.value = "";
   copyFailed.value = false;
   try {
     await navigator.clipboard.writeText(name);
     copiedKey.value = name;
-    copyMessage.value = `已复制：${name}`;
     copyTimer = window.setTimeout(() => {
       copiedKey.value = null;
-      copyMessage.value = "";
     }, 2000);
   } catch {
     copyFailed.value = true;
-    copyMessage.value = "复制失败，请选择名称后按 Ctrl+C";
   } finally {
     copying.value = false;
   }
@@ -57,7 +63,7 @@ onUnmounted(() => window.clearTimeout(copyTimer));
       <span class="file-name" :title="font.canonicalPath">{{ font.fileName }}</span>
       <span class="format-badge">{{ font.format }}</span>
       <span v-if="font.format === 'TTC'" class="collection-count">
-        {{ families.length }} 个字体族 · {{ font.faces.length }} 个字体面
+        {{ text.collectionCount(families.length, font.faces.length) }}
       </span>
     </div>
     <div class="font-details">
@@ -71,8 +77,8 @@ onUnmounted(() => window.clearTimeout(copyTimer));
               :class="{ 'is-copied': copiedKey === family.name }"
               type="button"
               :disabled="copying"
-              :aria-label="`复制 family name：${family.name}`"
-              :title="copiedKey === family.name ? '已复制' : '复制 family name'"
+              :aria-label="text.copyFamilyLabel(family.name)"
+              :title="copiedKey === family.name ? text.copied : text.copyFamily"
               @click="copyFamily(family.name)"
             >
               <Check v-if="copiedKey === family.name" :size="15" />
@@ -82,7 +88,7 @@ onUnmounted(() => window.clearTimeout(copyTimer));
         </li>
       </ul>
       <button
-        v-if="families.length > 2 && !searchTerm.trim()"
+        v-if="families.length > 2 && !matchingFamilies"
         class="text-button collection-toggle"
         type="button"
         :aria-expanded="expanded"
@@ -90,7 +96,7 @@ onUnmounted(() => window.clearTimeout(copyTimer));
       >
         <ChevronUp v-if="expanded" :size="14" />
         <ChevronDown v-else :size="14" />
-        {{ expanded ? "收起" : `展开其余 ${families.length - 2} 个字体族` }}
+        {{ expanded ? text.collapseFamilies : text.expandFamilies(families.length - 2) }}
       </button>
       <span class="copy-feedback" :class="{ 'visually-hidden': !copyFailed }" role="status">
         {{ copyMessage }}

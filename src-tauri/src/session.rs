@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
+    fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -9,6 +9,17 @@ use tempfile::NamedTempFile;
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PathLog {
     paths: Vec<String>,
+}
+
+pub struct ActiveLog(File);
+
+impl ActiveLog {
+    pub fn append(&mut self, path: &str) -> io::Result<()> {
+        let mut record = serde_json::to_vec(path)?;
+        record.push(b'\n');
+        self.0.write_all(&record)?;
+        self.0.sync_data()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -27,7 +38,22 @@ impl SessionFiles {
     }
 
     pub fn read_active(&self) -> io::Result<Vec<String>> {
-        read_paths(&self.active_path)
+        read_paths(&self.active_path, |bytes| {
+            let mut reader = serde_json::Deserializer::from_slice(bytes);
+            let mut paths = PathLog::deserialize(&mut reader)?.paths;
+            let offset = reader.into_iter::<String>().byte_offset();
+            let tail = &bytes[offset..];
+            for line in tail.split_inclusive(|&byte| byte == b'\n') {
+                if line.iter().all(u8::is_ascii_whitespace) {
+                    continue;
+                }
+                if !line.ends_with(b"\n") && line.starts_with(b"\"") {
+                    break;
+                }
+                paths.push(serde_json::from_slice(line)?);
+            }
+            Ok(paths)
+        })
     }
 
     pub fn archive_invalid_active(&self) -> io::Result<PathBuf> {
@@ -40,49 +66,57 @@ impl SessionFiles {
     }
 
     pub fn read_last(&self) -> io::Result<Vec<String>> {
-        read_paths(&self.last_path)
+        read_paths(&self.last_path, |bytes| {
+            serde_json::from_slice::<PathLog>(bytes).map(|log| log.paths)
+        })
+    }
+
+    pub fn start_active_batch(&self, paths: &[String]) -> io::Result<ActiveLog> {
+        write_paths(&self.active_path, paths).map(ActiveLog)
     }
 
     pub fn write_active(&self, paths: &[String]) -> io::Result<()> {
-        write_paths(&self.active_path, paths)
+        write_paths(&self.active_path, paths).map(drop)
     }
 
     pub fn write_last(&self, paths: &[String]) -> io::Result<()> {
-        write_paths(&self.last_path, paths)
+        write_paths(&self.last_path, paths).map(drop)
     }
 }
 
-fn read_paths(path: &Path) -> io::Result<Vec<String>> {
+fn read_paths(
+    path: &Path,
+    decode: impl FnOnce(&[u8]) -> serde_json::Result<Vec<String>>,
+) -> io::Result<Vec<String>> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<PathLog>(&bytes)
-            .map(|log| log.paths)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Ok(bytes) => {
+            decode(&bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error),
     }
 }
 
-fn write_paths(path: &Path, paths: &[String]) -> io::Result<()> {
+fn write_paths(path: &Path, paths: &[String]) -> io::Result<File> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "日志路径无父目录"))?;
     fs::create_dir_all(parent)?;
 
-    let data = serde_json::to_vec_pretty(&PathLog {
+    let mut data = serde_json::to_vec_pretty(&PathLog {
         paths: paths.to_vec(),
     })?;
+    data.push(b'\n');
     let mut temporary = NamedTempFile::new_in(parent)?;
     temporary.write_all(&data)?;
     temporary.as_file_mut().sync_all()?;
-    temporary
-        .persist(path)
-        .map(|_| ())
-        .map_err(|error| error.error)
+    temporary.persist(path).map_err(|error| error.error)
 }
 
 #[cfg(test)]
 mod tests {
     use super::SessionFiles;
+    use std::{fs, io::Write};
 
     #[test]
     fn session_files_round_trip() {
@@ -98,5 +132,38 @@ mod tests {
 
         assert_eq!(files.read_active().unwrap(), paths);
         assert_eq!(files.read_last().unwrap(), paths[..1]);
+    }
+
+    #[test]
+    fn reads_legacy_snapshot_and_recovers_only_complete_appends() {
+        let directory = tempfile::tempdir().unwrap();
+        let files = SessionFiles::new(directory.path().to_path_buf()).unwrap();
+        let path = directory.path().join("active-session.json");
+        fs::write(&path, br#"{"paths":["C:\\Fonts\\one.ttf"]}"#).unwrap();
+        let mut paths = files.read_active().unwrap();
+        assert_eq!(paths, ["C:\\Fonts\\one.ttf"]);
+
+        let mut log = files.start_active_batch(&paths).unwrap();
+        let snapshot = fs::read(&path).unwrap();
+        let next = "C:\\Fonts\\中文.otf";
+        log.append(next).unwrap();
+        drop(log);
+        paths.push(next.to_owned());
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[..snapshot.len()], &snapshot);
+        assert_eq!(
+            &bytes[snapshot.len()..],
+            "\"C:\\\\Fonts\\\\中文.otf\"\n".as_bytes()
+        );
+
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"\"C:\\\\Fonts\\\\\xe4\xb8").unwrap();
+        drop(file);
+        assert_eq!(files.read_active().unwrap(), paths);
+
+        files.write_active(&paths).unwrap();
+        let compacted: serde_json::Value =
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(compacted["paths"], serde_json::json!(paths));
     }
 }

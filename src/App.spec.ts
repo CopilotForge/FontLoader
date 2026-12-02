@@ -1,5 +1,5 @@
 import { flushPromises, mount } from "@vue/test-utils";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AlertTriangle, CheckCircle2, CircleX } from "lucide-vue-next";
 import App from "./App.vue";
 import type {
@@ -53,7 +53,13 @@ function mockInitial(snapshot: AppSnapshot) {
   });
 }
 
+function setBrowserLocale(locale: string) {
+  Object.defineProperty(navigator, "language", { configurable: true, value: locale });
+}
+
 describe("App", () => {
+  const originalLanguage = Object.getOwnPropertyDescriptor(navigator, "language");
+
   beforeEach(() => {
     confirm.mockReset();
     invoke.mockReset();
@@ -61,6 +67,76 @@ describe("App", () => {
     listen.mockResolvedValue(() => {});
     open.mockReset();
     localStorage.clear();
+    setBrowserLocale("zh-CN");
+  });
+
+  afterEach(() => {
+    if (originalLanguage) {
+      Object.defineProperty(navigator, "language", originalLanguage);
+    } else {
+      Reflect.deleteProperty(navigator, "language");
+    }
+  });
+
+  it.each([
+    ["zh-CN", "zh-CN", "尚未加载字体"],
+    ["zh-TW", "zh-CN", "尚未加载字体"],
+    ["ja-JP", "en", "No fonts loaded"],
+  ])("uses %s to choose the initial interface language", async (locale, language, emptyState) => {
+    setBrowserLocale(locale);
+    mockInitial(emptySnapshot());
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.get(".empty-state").text()).toBe(emptyState);
+    expect(document.documentElement.lang).toBe(language);
+    wrapper.unmount();
+  });
+
+  it("updates the UI and active messages, then remembers the chosen language", async () => {
+    mockInitial({
+      ...emptySnapshot(),
+      sessionWarning: {
+        message: "Could not read the active session log.",
+        messageZhCn: "无法读取活动会话记录。",
+      },
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('[data-testid="load-last-fonts"]').trigger("click");
+    await wrapper.get('button[aria-label="Switch to English"]').trigger("click");
+
+    expect(wrapper.get(".session-warning").text()).toBe("Could not read the active session log.");
+    expect(wrapper.get(".status-summary").text()).toBe("No fonts from the last session. Choose fonts to load.");
+    expect(wrapper.get("input[type=search]").attributes("placeholder")).toBe("Search fonts");
+    expect(wrapper.find('button[aria-label="Interface font settings"]').exists()).toBe(true);
+    expect(document.documentElement.lang).toBe("en");
+    wrapper.unmount();
+
+    const reopened = mount(App);
+    await flushPromises();
+    expect(reopened.get(".empty-state").text()).toBe("No fonts loaded");
+    await reopened.get('button[aria-label="切换到中文"]').trigger("click");
+    expect(reopened.get(".empty-state").text()).toBe("尚未加载字体");
+    reopened.unmount();
+  });
+
+  it("uses the desktop language and sends changes to the native app", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    try {
+      mockInitial(emptySnapshot());
+      const wrapper = mount(App, { props: { initialLanguage: "en" } });
+      await flushPromises();
+      expect(wrapper.get(".empty-state").text()).toBe("No fonts loaded");
+
+      await wrapper.get('button[aria-label="切换到中文"]').trigger("click");
+      await flushPromises();
+      expect(invoke).toHaveBeenCalledWith("set_language", { language: "zh-CN" });
+      expect(wrapper.get(".empty-state").text()).toBe("尚未加载字体");
+      wrapper.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("switches and persists the selected theme", async () => {
@@ -437,7 +513,7 @@ describe("App", () => {
     expect(wrapper.findAll(".family-name").map(row => row.text())).not.toContain("Hidden Family");
     await wrapper.get('input[type="search"]').setValue("localized name");
     expect(wrapper.findAll('[data-testid="font-row"]')).toHaveLength(1);
-    expect(wrapper.findAll(".family-name").map(row => row.text())).toContain("Hidden Family");
+    expect(wrapper.findAll(".family-name").map(row => row.text())).toEqual(["Hidden Family"]);
     expect(wrapper.text()).not.toContain("Localized Name");
     invoke.mockResolvedValue(batchCompletion({
       snapshot: { ...emptySnapshot(), fonts: [font] },
@@ -452,6 +528,42 @@ describe("App", () => {
       paths: [collection.canonicalPath],
     });
     expect(wrapper.text()).toContain("没有匹配的字体");
+    wrapper.unmount();
+  });
+
+  it("keeps TTC previews for file searches and shows the families matching a style", async () => {
+    const collection = {
+      ...font,
+      canonicalPath: "C:\\Archive\\Mono Collection.ttc",
+      fileName: "Mono Collection.ttc",
+      format: "TTC" as const,
+      faces: [
+        { family: "Sans", familyAliases: [], style: "Regular" },
+        { family: "Serif", familyAliases: [], style: "Light" },
+        { family: "Mono", familyAliases: [], style: "Regular" },
+        { family: "Mono", familyAliases: [], style: "Bold" },
+      ],
+    };
+    mockInitial({ ...emptySnapshot(), fonts: [collection] });
+    const wrapper = mount(App);
+    await flushPromises();
+
+    const search = wrapper.get('input[type="search"]');
+    const names = () => wrapper.findAll(".family-name").map(row => row.text());
+    for (const term of [" TTC ", "collection", "archive"]) {
+      await search.setValue(term);
+      expect(names()).toEqual(["Sans", "Serif"]);
+      expect(wrapper.get(".collection-toggle").attributes("aria-expanded")).toBe("false");
+    }
+    await wrapper.get(".collection-toggle").trigger("click");
+    expect(names()).toEqual(["Sans", "Serif", "Mono"]);
+    await search.setValue("REGULAR");
+    expect(names()).toEqual(["Sans", "Mono"]);
+    await search.setValue("mono");
+    expect(names()).toEqual(["Mono"]);
+    expect(wrapper.get(".family-styles").text()).toBe("Regular · Bold");
+    await search.setValue("");
+    expect(names()).toEqual(["Sans", "Serif", "Mono"]);
     wrapper.unmount();
   });
 
@@ -776,6 +888,36 @@ describe("App", () => {
     });
   });
 
+  it("blocks font operations and native drops while waiting for an exit decision", async () => {
+    mockInitial({
+      fonts: [font],
+      restoreCandidates: [font.canonicalPath],
+      exitErrors: [{ path: "", code: "session_log_failed", message: "保存会话失败" }],
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+
+    const dialog = wrapper.get("dialog.exit-dialog[open]");
+    expect(dialog.get("button[autofocus]").text()).toBe("重试退出");
+    const cancel = new Event("cancel", { cancelable: true });
+    dialog.element.dispatchEvent(cancel);
+    expect(cancel.defaultPrevented).toBe(true);
+    for (const selector of [".header-actions .button-primary", '[data-testid="load-last-fonts"]', ".row-action"]) {
+      expect(wrapper.get(selector).attributes("disabled")).toBeDefined();
+    }
+
+    const handlers = new Map(listen.mock.calls.map(([event, handler]) => [event, handler]));
+    handlers.get("tauri://drag-enter")();
+    handlers.get("tauri://drag-over")();
+    await flushPromises();
+    expect(wrapper.find(".drop-overlay").exists()).toBe(false);
+    handlers.get("tauri://drag-drop")({ payload: { paths: [font.canonicalPath] } });
+    await flushPromises();
+    expect(wrapper.find(".drop-notice").exists()).toBe(false);
+    expect(invoke.mock.calls.map(([command]) => command)).not.toContain("load_fonts");
+    wrapper.unmount();
+  });
+
   it("shows exit retry errors alongside the original failure and supports force exit", async () => {
     mockInitial({
       ...emptySnapshot(),
@@ -790,7 +932,7 @@ describe("App", () => {
     const wrapper = mount(App);
     await flushPromises();
 
-    const dialog = wrapper.get("[role='dialog']");
+    const dialog = wrapper.get("dialog.exit-dialog[open]");
     expect(dialog.text()).toContain("部分字体卸载失败");
     invoke.mockRejectedValueOnce(new Error("无法请求退出"));
     const retry = dialog.get(".dialog-actions .button-primary");
@@ -815,7 +957,7 @@ describe("App", () => {
     await flushPromises();
 
     expect(invoke).toHaveBeenCalledWith("request_exit", { force: true });
-    expect(wrapper.find("[role='dialog']").exists()).toBe(false);
+    expect(wrapper.find("dialog.exit-dialog").exists()).toBe(false);
     wrapper.unmount();
   });
 });

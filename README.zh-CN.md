@@ -2,6 +2,10 @@
 
 [English](README.md) | 简体中文
 
+## 界面截图
+
+![FontLoader 简体中文界面，显示三个已加载的字体文件](docs/screenshots/fontloader-zh-CN.jpg)
+
 ## 项目特色
 
 - 轻量化 Windows 桌面应用，专注于临时字体加载。

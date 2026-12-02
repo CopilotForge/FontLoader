@@ -2,6 +2,10 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+## Screenshot
+
+![FontLoader in English showing three loaded font files](docs/screenshots/fontloader-en.jpg)
+
 ## Highlights
 
 - Lightweight Windows desktop utility focused on temporary font loading.
@@ -14,7 +18,7 @@
 
 FontLoader loads `.ttf`, `.otf`, and `.ttc` files through the Windows session-level font API. Fonts become available to other applications during the current session without being copied to the system font directory or installed permanently.
 
-> When you close the window or choose “卸载全部并退出” (Unload all and exit) from the tray menu, FontLoader destroys the WebView and removes its tray icon before silently unloading managed fonts in the background. The process may remain briefly after both disappear and exits automatically when cleanup finishes. If unloading fails, the tray icon and window return so you can retry or choose to exit anyway.
+> When you close the window or choose “Unload all and quit” from the tray menu, FontLoader destroys the WebView and removes its tray icon before silently unloading managed fonts in the background. The process may remain briefly after both disappear and exits automatically when cleanup finishes. If unloading fails, the tray icon and window return so you can retry or choose to exit anyway.
 
 ## Requirements
 
@@ -53,8 +57,8 @@ The release executable is written to Cargo's release target directory, normally 
 2. Review the loaded fonts in the list. Duplicate files are skipped. Each family shows one name, preferring English when available. Copy it with the button beside the style label. You can also search by localized family names. TTC collections group faces by family. Expand the list to view the remaining families.
 3. Use search and selection controls to find fonts and unload them individually or in batches. Batch operations show progress and a summary, with details for any failures.
 4. Minimize the window to keep the app in the system tray. Open it again from the tray when needed.
-5. Click “加载上次字体” (Load previous fonts) in the header to load the fonts counted in the badge. Fonts that fail to load stay in the count so you can try again, even after restarting FontLoader. To discard all pending entries, click the eraser next to the restore button and confirm.
-6. Click “界面字体设置” (Interface font settings) in the header. For local fonts, enter a family name, full font name, or PostScript name. List fallback fonts one per line in priority order. Click “保存” (Save) to apply your choices immediately and keep them for the next launch. To return to the default fonts, click “恢复默认” (Restore defaults), then “保存” (Save).
+5. Click “Load last fonts” in the header to load the fonts counted in the badge. Fonts that fail to load stay in the count so you can try again, even after restarting FontLoader. To discard all pending entries, click the eraser next to the restore button and confirm.
+6. Click “Interface font settings” in the header. For local fonts, enter a family name, full font name, or PostScript name. List fallback fonts one per line in priority order. Click “Save” to apply your choices immediately and keep them for the next launch. To return to the default fonts, click “Restore defaults”, then “Save”.
 
 Font registration is temporary: FontLoader does not copy font files, modify the registry, or provide permanent font installation. A restart of Windows removes the session-level registrations.
 

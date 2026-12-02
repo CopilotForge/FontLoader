@@ -28,10 +28,37 @@ pub struct FontEntry {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct LocalizedMessage {
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_zh_cn: Option<String>,
+}
+
+impl LocalizedMessage {
+    pub fn new(english: impl Into<String>, chinese: impl Into<String>) -> Self {
+        Self {
+            message: english.into(),
+            message_zh_cn: Some(chinese.into()),
+        }
+    }
+}
+
+impl From<String> for LocalizedMessage {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            message_zh_cn: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct OperationError {
     pub path: String,
     pub code: String,
-    pub message: String,
+    #[serde(flatten)]
+    pub details: LocalizedMessage,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -41,7 +68,7 @@ pub struct AppSnapshot {
     pub restore_candidates: Vec<String>,
     pub exit_errors: Vec<OperationError>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_warning: Option<String>,
+    pub session_warning: Option<LocalizedMessage>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

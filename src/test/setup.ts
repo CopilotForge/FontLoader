@@ -1,5 +1,9 @@
 import { vi } from "vitest";
 
+HTMLDialogElement.prototype.showModal = function () {
+  this.open = true;
+};
+
 Object.defineProperty(window, "matchMedia", {
   writable: true,
   value: vi.fn().mockImplementation(query => ({

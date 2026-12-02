@@ -1,4 +1,4 @@
-use crate::models::{FontFace, FontFormat};
+use crate::models::{FontFace, FontFormat, LocalizedMessage};
 use std::{fs, path::Path};
 use ttf_parser::PlatformId;
 
@@ -7,35 +7,66 @@ pub struct ParsedFont {
     pub faces: Vec<FontFace>,
 }
 
-pub fn validate_extension(path: &Path) -> Result<FontFormat, String> {
+pub fn validate_extension(path: &Path) -> Result<FontFormat, LocalizedMessage> {
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase)
-        .ok_or_else(|| "文件没有字体扩展名".to_string())?;
+        .ok_or_else(|| {
+            LocalizedMessage::new("The file has no font extension.", "文件没有字体扩展名")
+        })?;
 
     match extension.as_str() {
         "ttf" => Ok(FontFormat::Ttf),
         "otf" => Ok(FontFormat::Otf),
         "ttc" => Ok(FontFormat::Ttc),
-        _ => Err("仅支持 TTF、OTF 和 TTC 文件".to_string()),
+        _ => Err(LocalizedMessage::new(
+            "Only TTF, OTF, and TTC files are supported.",
+            "仅支持 TTF、OTF 和 TTC 文件",
+        )),
     }
 }
 
-pub fn parse_font(path: &Path) -> Result<ParsedFont, String> {
+pub fn parse_font(path: &Path) -> Result<ParsedFont, LocalizedMessage> {
     let format = validate_extension(path)?;
     let data = fs::read(path).map_err(|error| error.to_string())?;
-    let face_count = ttf_parser::fonts_in_collection(&data).unwrap_or(1);
+    const TTC_OFFSETS_START: usize = 12;
+    let face_count = match ttf_parser::fonts_in_collection(&data) {
+        Some(0) => {
+            return Err(LocalizedMessage::new(
+                "The TTC file contains no font faces.",
+                "TTC 未包含字体面",
+            ));
+        }
+        Some(count) if count as usize > data.len().saturating_sub(TTC_OFFSETS_START) / 4 => {
+            return Err(LocalizedMessage::new(
+                "The TTC face offset table is incomplete.",
+                "TTC 字体面偏移表不完整",
+            ));
+        }
+        Some(count) => count,
+        None => 1,
+    };
     let fallback_family = path
         .file_stem()
         .and_then(|value| value.to_str())
-        .unwrap_or("未知字体")
+        .unwrap_or("Unknown font")
         .to_string();
-    let mut faces = Vec::with_capacity(face_count as usize);
+    let mut faces = Vec::new();
 
     for index in 0..face_count {
-        let face = ttf_parser::Face::parse(&data, index)
-            .map_err(|error| format!("无法解析字体面 {index}: {error:?}"))?;
+        let face = ttf_parser::Face::parse(&data, index).map_err(|error| {
+            LocalizedMessage::new(
+                format!("Could not parse font face {index}. {error:?}"),
+                format!("无法解析字体面 {index}。{error:?}"),
+            )
+        })?;
+        faces.try_reserve(1).map_err(|_| {
+            LocalizedMessage::new(
+                "Insufficient memory to store font face information.",
+                "内存不足，无法保存字体面信息",
+            )
+        })?;
         let mut family_names: Vec<_> = face
             .names()
             .into_iter()
@@ -80,8 +111,8 @@ pub fn parse_font(path: &Path) -> Result<ParsedFont, String> {
                 family_aliases.push(name);
             }
         }
-        let style =
-            find_name(&face, ttf_parser::name_id::SUBFAMILY).unwrap_or_else(|| "常规".to_string());
+        let style = find_name(&face, ttf_parser::name_id::SUBFAMILY)
+            .unwrap_or_else(|| "Regular".to_string());
         faces.push(FontFace {
             family,
             family_aliases,
@@ -122,7 +153,7 @@ fn find_name(face: &ttf_parser::Face<'_>, name_id: u16) -> Option<String> {
 }
 
 #[cfg(windows)]
-pub fn register_font(path: &Path) -> Result<(), String> {
+pub fn register_font(path: &Path) -> Result<(), LocalizedMessage> {
     use std::{os::windows::ffi::OsStrExt, ptr};
     use windows_sys::Win32::Graphics::Gdi::AddFontResourceExW;
 
@@ -131,17 +162,23 @@ pub fn register_font(path: &Path) -> Result<(), String> {
     if added > 0 {
         Ok(())
     } else {
-        Err("AddFontResourceExW 返回 0".to_string())
+        Err(LocalizedMessage::new(
+            "AddFontResourceExW returned 0.",
+            "AddFontResourceExW 返回 0",
+        ))
     }
 }
 
 #[cfg(not(windows))]
-pub fn register_font(_path: &Path) -> Result<(), String> {
-    Err("FontLoader 仅支持 Windows".to_string())
+pub fn register_font(_path: &Path) -> Result<(), LocalizedMessage> {
+    Err(LocalizedMessage::new(
+        "FontLoader requires Windows.",
+        "FontLoader 仅支持 Windows",
+    ))
 }
 
 #[cfg(windows)]
-pub fn unregister_font(path: &Path) -> Result<(), String> {
+pub fn unregister_font(path: &Path) -> Result<(), LocalizedMessage> {
     use std::{os::windows::ffi::OsStrExt, ptr};
     use windows_sys::Win32::Graphics::Gdi::RemoveFontResourceExW;
 
@@ -150,13 +187,19 @@ pub fn unregister_font(path: &Path) -> Result<(), String> {
     if removed != 0 {
         Ok(())
     } else {
-        Err("RemoveFontResourceExW 返回 0".to_string())
+        Err(LocalizedMessage::new(
+            "RemoveFontResourceExW returned 0.",
+            "RemoveFontResourceExW 返回 0",
+        ))
     }
 }
 
 #[cfg(not(windows))]
-pub fn unregister_font(_path: &Path) -> Result<(), String> {
-    Err("FontLoader 仅支持 Windows".to_string())
+pub fn unregister_font(_path: &Path) -> Result<(), LocalizedMessage> {
+    Err(LocalizedMessage::new(
+        "FontLoader requires Windows.",
+        "FontLoader 仅支持 Windows",
+    ))
 }
 
 #[cfg(windows)]
