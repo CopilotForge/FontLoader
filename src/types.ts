@@ -14,17 +14,21 @@ export interface FontEntry {
   loadedAt: string;
 }
 
-export interface OperationError {
+export interface LocalizedMessage {
+  message: string;
+  messageZhCn?: string;
+}
+
+export interface OperationError extends LocalizedMessage {
   path: string;
   code: string;
-  message: string;
 }
 
 export interface AppSnapshot {
   fonts: FontEntry[];
   restoreCandidates: string[];
   exitErrors: OperationError[];
-  sessionWarning?: string;
+  sessionWarning?: LocalizedMessage;
 }
 
 export interface BatchResult {

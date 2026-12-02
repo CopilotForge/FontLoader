@@ -11,6 +11,7 @@ import {
   CircleX,
   Eraser,
   FilePlus2,
+  Languages,
   LoaderCircle,
   Moon,
   RotateCcw,
@@ -19,6 +20,7 @@ import {
   Trash2,
   X,
 } from "lucide-vue-next";
+import { browserLanguage, languageStorageKey, messages, type Language, type Messages } from "./language";
 import type {
   AppSnapshot,
   BatchCompletion,
@@ -27,8 +29,20 @@ import type {
   ExitResult,
   FontEntry,
   InitialState,
+  LocalizedMessage,
   OperationError,
 } from "./types";
+
+const props = defineProps<{ initialLanguage?: Language }>();
+const desktop = "__TAURI_INTERNALS__" in window;
+const language = ref(props.initialLanguage ?? browserLanguage());
+const changingLanguage = ref(false);
+const text = computed(() => messages[language.value]);
+watch(language, value => {
+  document.documentElement.lang = value;
+}, { immediate: true, flush: "sync" });
+
+type Notice = (text: Messages) => string;
 
 const emptySnapshot = (): AppSnapshot => ({
   fonts: [],
@@ -42,7 +56,8 @@ const searchTerm = ref("");
 const busy = ref(false);
 const initializing = ref(false);
 const operationErrors = ref<OperationError[]>([]);
-const statusMessage = ref("");
+const statusNotice = ref<Notice>();
+const statusMessage = computed(() => statusNotice.value?.(text.value));
 const statusTone = ref<"success" | "warning" | "error">("success");
 type OperationProgress = Omit<BatchProgress, "id"> & { id?: number };
 const operationProgress = ref<OperationProgress | null>(null);
@@ -51,11 +66,12 @@ const exitDecisionPending = computed(() => exitErrors.value.length > 0);
 const actionsBlocked = computed(() => initializing.value || busy.value || exitDecisionPending.value);
 const exitDialog = ref<HTMLDialogElement>();
 const retryButton = ref<HTMLButtonElement>();
-const exitRetryError = ref("");
+const exitRetryError = ref<Notice>();
 const exitSessionSaveFailed = computed(() =>
   exitErrors.value.some(error => error.code === "session_log_failed"),
 );
 const theme = ref<"light" | "dark">("light");
+const themeLabel = computed(() => theme.value === "light" ? text.value.darkTheme : text.value.lightTheme);
 type SortMode = "name-asc" | "name-desc" | "loaded-at-asc" | "loaded-at-desc";
 
 type DragDropPayload = {
@@ -64,7 +80,7 @@ type DragDropPayload = {
 
 const sortMode = ref<SortMode>("name-asc");
 const dragActive = ref(false);
-const dropNotice = ref("");
+const dropNotice = ref<Notice>();
 let stopProgressListener: (() => void) | undefined;
 let stopCompletionListener: (() => void) | undefined;
 let stopDragEnterListener: (() => void) | undefined;
@@ -167,14 +183,26 @@ const allVisibleSelected = computed(
     filteredFonts.value.every(({ font }) => selectedPaths.value.has(font.canonicalPath)),
 );
 
-const loadedTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
+const loadedTimeFormatter = computed(() => new Intl.DateTimeFormat(language.value, {
   month: "2-digit",
   day: "2-digit",
   hour: "2-digit",
   minute: "2-digit",
-});
+}));
 
-const loadedTime = (value: string) => loadedTimeFormatter.format(new Date(value));
+const loadedTime = (value: string) => loadedTimeFormatter.value.format(new Date(value));
+
+function messageFor(error: LocalizedMessage) {
+  return language.value === "zh-CN" ? error.messageZhCn ?? error.message : error.message;
+}
+
+function errorDetails(error: unknown): LocalizedMessage {
+  if (error && typeof error === "object" && !(error instanceof Error) &&
+      "message" in error && typeof error.message === "string") {
+    return error as LocalizedMessage;
+  }
+  return { message: String(error) };
+}
 
 function applySnapshot(next: AppSnapshot) {
   snapshot.value = next;
@@ -207,31 +235,35 @@ function toggleAllVisible(selected: boolean) {
   selectedPaths.value = next;
 }
 
-function summarizeResult(result: BatchResult, action: "加载" | "卸载") {
+function summarizeResult(result: BatchResult, operation: BatchProgress["operation"]) {
   const hasErrors = result.errors.length > 0;
   const failedFonts = result.errors.filter(error => error.path).length;
   const sessionSaveFailed = result.errors.some(error => error.code === "session_log_failed");
-  const messages: string[] = [];
-  if (result.changed.length || !hasErrors) {
-    messages.push(`${action}成功 ${result.changed.length} 个`);
-  }
-  if (result.skipped.length) {
-    messages.push(`跳过 ${result.skipped.length} 个`);
-  }
-  if (failedFonts) {
-    messages.push(`${result.changed.length ? "" : action}失败 ${failedFonts} 个`);
-  }
-  if (sessionSaveFailed) {
-    messages.push("会话记录保存失败");
-  }
-  if (hasErrors && !failedFonts && !sessionSaveFailed) {
-    messages.push(`${action}失败`);
-  }
+  const changed = result.changed.length;
+  const skipped = result.skipped.length;
+  statusNotice.value = text => {
+    const parts: string[] = [];
+    if (changed || !hasErrors) {
+      parts.push(text[operation].success(changed));
+    }
+    if (skipped) {
+      parts.push(text.skipped(skipped));
+    }
+    if (failedFonts) {
+      parts.push(changed ? text.failed(failedFonts) : text[operation].failedCount(failedFonts));
+    }
+    if (sessionSaveFailed) {
+      parts.push(text.sessionSaveFailed);
+    }
+    if (hasErrors && !failedFonts && !sessionSaveFailed) {
+      parts.push(text[operation].failure);
+    }
+    return parts.join(text.resultSeparator);
+  };
   statusTone.value = "success";
   if (hasErrors) {
-    statusTone.value = result.changed.length ? "warning" : "error";
+    statusTone.value = changed ? "warning" : "error";
   }
-  statusMessage.value = messages.join("，");
   operationErrors.value = result.errors;
   scheduleStatusDismiss();
 }
@@ -242,7 +274,7 @@ function scheduleStatusDismiss() {
     return;
   }
   statusDismissTimer = window.setTimeout(() => {
-    statusMessage.value = "";
+    statusNotice.value = undefined;
     statusDismissTimer = undefined;
   }, 3000);
 }
@@ -256,7 +288,7 @@ function clearStatusTimer() {
 
 function dismissStatus() {
   clearStatusTimer();
-  statusMessage.value = "";
+  statusNotice.value = undefined;
   operationErrors.value = [];
 }
 
@@ -267,11 +299,11 @@ function clearDropNoticeTimer() {
   }
 }
 
-function showDropNotice(message: string) {
+function showDropNotice(message: Notice) {
   clearDropNoticeTimer();
   dropNotice.value = message;
   dropNoticeTimer = window.setTimeout(() => {
-    dropNotice.value = "";
+    dropNotice.value = undefined;
     dropNoticeTimer = undefined;
   }, 4500);
 }
@@ -284,6 +316,26 @@ function applyTheme(nextTheme: "light" | "dark") {
 
 function toggleTheme() {
   applyTheme(theme.value === "light" ? "dark" : "light");
+}
+
+async function toggleLanguage() {
+  changingLanguage.value = true;
+  const next = language.value === "zh-CN" ? "en" : "zh-CN";
+  try {
+    if (desktop) {
+      await invoke("set_language", { language: next });
+    } else {
+      localStorage.setItem(languageStorageKey, next);
+    }
+    language.value = next;
+  } catch (error) {
+    clearStatusTimer();
+    statusTone.value = "error";
+    statusNotice.value = text => text.languageChangeFailed;
+    operationErrors.value = [{ path: "", code: "language_change_failed", ...errorDetails(error) }];
+  } finally {
+    changingLanguage.value = false;
+  }
 }
 
 function operationFor(command: "load_fonts" | "unload_fonts" | "restore_last_session") {
@@ -316,10 +368,8 @@ function applyBatchProgress(nextProgress: OperationProgress) {
   clearStatusTimer();
   operationErrors.value = [];
   operationProgress.value = nextProgress;
-  const action = nextProgress.operation === "unload" ? "卸载" : "加载";
-  statusMessage.value = nextProgress.completed >= nextProgress.total
-    ? `正在完成${action}...`
-    : `正在${action}字体...`;
+  const phase = nextProgress.completed >= nextProgress.total ? "finishing" : "progress";
+  statusNotice.value = text => text[nextProgress.operation][phase];
 }
 
 function applyBatchCompletion(completion: BatchCompletion) {
@@ -330,7 +380,7 @@ function applyBatchCompletion(completion: BatchCompletion) {
   busy.value = false;
   operationProgress.value = null;
   applySnapshot(completion.result.snapshot);
-  summarizeResult(completion.result, completion.operation === "unload" ? "卸载" : "加载");
+  summarizeResult(completion.result, completion.operation);
   void invoke("acknowledge_batch_completion", { id: completion.id }).catch(() => {});
 }
 
@@ -350,14 +400,13 @@ async function runBatch(
   try {
     applyBatchCompletion(await invoke<BatchCompletion>(command, args));
   } catch (error) {
-    const action = command === "unload_fonts" ? "卸载" : "加载";
     statusTone.value = "error";
-    statusMessage.value = `${action}失败`;
+    statusNotice.value = text => text[operationFor(command)].failure;
     operationErrors.value = [
       {
         path: "",
         code: "operation_failed",
-        message: String(error),
+        ...errorDetails(error),
       },
     ];
   } finally {
@@ -369,11 +418,12 @@ async function runBatch(
 
 async function chooseFonts() {
   const chosen = await open({
+    title: text.value.chooseFonts,
     multiple: true,
     directory: false,
     filters: [
       {
-        name: "字体文件",
+        name: text.value.fontFiles,
         extensions: ["ttf", "otf", "ttc"],
       },
     ],
@@ -407,7 +457,7 @@ async function handleDragDrop(payload: DragDropPayload) {
     return;
   }
   if (actionsBlocked.value) {
-    showDropNotice("当前正在处理字体，暂时无法导入，请稍后再试");
+    showDropNotice(text => text.dropBusy);
     return;
   }
 
@@ -416,12 +466,12 @@ async function handleDragDrop(payload: DragDropPayload) {
   const ignoredCount = paths.length - supportedPaths.length;
   if (!supportedPaths.length) {
     showDropNotice(
-      paths.length ? "仅支持拖入 TTF、OTF 或 TTC 字体文件" : "未检测到可导入的字体文件",
+      text => paths.length ? text.dropUnsupported : text.dropEmpty,
     );
     return;
   }
   if (ignoredCount) {
-    showDropNotice(`已忽略 ${ignoredCount} 个不支持的文件`);
+    showDropNotice(text => text.dropIgnored(ignoredCount));
   }
   await runBatch("load_fonts", { paths: supportedPaths });
 }
@@ -441,7 +491,7 @@ async function restoreSession() {
   if (!snapshot.value.restoreCandidates.length) {
     operationErrors.value = [];
     statusTone.value = "warning";
-    statusMessage.value = "暂无上次加载记录，请先选择字体";
+    statusNotice.value = text => text.noHistoryNotice;
     scheduleStatusDismiss();
     return;
   }
@@ -451,10 +501,10 @@ async function restoreSession() {
 async function dismissRestoreHistory() {
   busy.value = true;
   try {
-    const confirmed = await confirm("清除后，将无法用「加载上次字体」恢复这些字体。", {
-      title: "清除待恢复记录",
-      okLabel: "清除记录",
-      cancelLabel: "取消",
+    const confirmed = await confirm(text.value.clearHistoryConfirm, {
+      title: text.value.clearHistory,
+      okLabel: text.value.clearHistoryAction,
+      cancelLabel: text.value.cancel,
     });
     if (confirmed) {
       applySnapshot(await invoke<AppSnapshot>("dismiss_last_session"));
@@ -463,15 +513,15 @@ async function dismissRestoreHistory() {
   } catch (error) {
     clearStatusTimer();
     statusTone.value = "error";
-    statusMessage.value = "无法清除待恢复记录";
-    operationErrors.value = [{ path: "", code: "session_log_failed", message: String(error) }];
+    statusNotice.value = text => text.clearHistoryFailed;
+    operationErrors.value = [{ path: "", code: "session_log_failed", ...errorDetails(error) }];
   } finally {
     busy.value = false;
   }
 }
 
 async function retryExit(force: boolean) {
-  exitRetryError.value = "";
+  exitRetryError.value = undefined;
   busy.value = true;
   operationProgress.value = {
     operation: "unload",
@@ -482,8 +532,9 @@ async function retryExit(force: boolean) {
     const result = await invoke<ExitResult>("request_exit", { force });
     exitErrors.value = result.errors;
   } catch (error) {
-    const action = force || exitSessionSaveFailed.value ? "退出" : "重试卸载";
-    exitRetryError.value = `${action}失败。${String(error)}`;
+    const key = force || exitSessionSaveFailed.value ? "exitFailed" : "retryUnloadFailed";
+    const details = errorDetails(error);
+    exitRetryError.value = text => `${text[key]}${messageFor(details)}`;
   } finally {
     busy.value = false;
     operationProgress.value = null;
@@ -510,7 +561,7 @@ onMounted(async () => {
   ) {
     sortMode.value = savedSortMode;
   }
-  if (!("__TAURI_INTERNALS__" in window) && import.meta.env.MODE !== "test") {
+  if (!desktop && import.meta.env.MODE !== "test") {
     return;
   }
   initializing.value = true;
@@ -548,8 +599,8 @@ onMounted(async () => {
         busy.value = false;
         operationProgress.value = null;
         statusTone.value = "error";
-        statusMessage.value = "无法读取批量操作结果";
-        operationErrors.value = [{ path: "", code: "operation_failed", message: String(error) }];
+        statusNotice.value = text => text.batchResultUnavailable;
+        operationErrors.value = [{ path: "", code: "operation_failed", ...errorDetails(error) }];
       }
     });
     await invoke("window_ready");
@@ -568,7 +619,7 @@ onMounted(async () => {
       {
         path: "",
         code: "initialization_failed",
-        message: String(error),
+        ...errorDetails(error),
       },
     ];
   } finally {
@@ -594,51 +645,57 @@ onUnmounted(() => {
       <section class="drop-guide" role="status" aria-live="polite">
         <AlertTriangle v-if="actionsBlocked" :size="30" />
         <FilePlus2 v-else :size="30" />
-        <strong>{{ actionsBlocked ? "暂时无法导入字体" : "拖放字体文件以导入" }}</strong>
-        <span>
-          {{
-            actionsBlocked
-              ? "正在加载或卸载字体，请完成当前操作后再试"
-              : "松开鼠标即可加载 TTF、OTF 或 TTC 文件"
-          }}
-        </span>
+        <strong>{{ actionsBlocked ? text.dropBlocked : text.dropTitle }}</strong>
+        <span>{{ actionsBlocked ? text.dropBlockedHint : text.dropHint }}</span>
       </section>
     </div>
 
     <section v-if="dropNotice" class="drop-notice" role="status" aria-live="polite">
       <AlertTriangle :size="17" />
-      <span>{{ dropNotice }}</span>
+      <span>{{ dropNotice(text) }}</span>
     </section>
 
     <header class="app-header">
       <div class="brand-block">
         <h1>FontLoader</h1>
-        <span class="font-count">{{ snapshot.fonts.length }} 个已加载</span>
+        <span class="font-count">{{ text.fontCount(snapshot.fonts.length) }}</span>
       </div>
 
       <div class="header-actions">
         <button
           class="icon-button theme-toggle"
           type="button"
-          :aria-label="theme === 'light' ? '切换到深色主题' : '切换到浅色主题'"
-          :title="theme === 'light' ? '切换到深色主题' : '切换到浅色主题'"
+          :aria-label="themeLabel"
+          :title="themeLabel"
           @click="toggleTheme"
         >
           <Moon v-if="theme === 'light'" :size="17" />
           <Sun v-else :size="17" />
         </button>
 
-        <InterfaceFontSettings />
+        <InterfaceFontSettings :text="text" />
+
+        <button
+          class="icon-button language-toggle"
+          type="button"
+          :lang="language === 'zh-CN' ? 'en' : 'zh-CN'"
+          :aria-label="text.languageButton"
+          :title="text.languageButton"
+          :disabled="changingLanguage"
+          @click="toggleLanguage"
+        >
+          <Languages :size="18" aria-hidden="true" />
+        </button>
 
         <label class="search-field">
           <Search :size="16" aria-hidden="true" />
-          <input v-model="searchTerm" type="search" placeholder="搜索字体" />
+          <input v-model="searchTerm" type="search" :placeholder="text.searchFonts" />
           <button
             v-if="searchTerm"
             class="icon-button"
             type="button"
-            aria-label="清除搜索"
-            title="清除搜索"
+            :aria-label="text.clearSearch"
+            :title="text.clearSearch"
             @click="searchTerm = ''"
           >
             <X :size="15" />
@@ -650,12 +707,12 @@ onUnmounted(() => {
           type="button"
           :disabled="actionsBlocked"
           data-testid="load-last-fonts"
-          :aria-label="`加载上次字体，${snapshot.restoreCandidates.length} 个字体可恢复`"
-          :title="snapshot.restoreCandidates.length ? `恢复上次会话的 ${snapshot.restoreCandidates.length} 个字体` : '暂无上次加载记录'"
+          :aria-label="text.loadLastLabel(snapshot.restoreCandidates.length)"
+          :title="snapshot.restoreCandidates.length ? text.loadLastTip(snapshot.restoreCandidates.length) : text.noHistory"
           @click="restoreSession"
         >
           <RotateCcw :size="17" aria-hidden="true" />
-          <span>加载上次字体</span>
+          <span>{{ text.loadLastFonts }}</span>
           <span
             class="history-count"
             :class="{ 'is-empty': !snapshot.restoreCandidates.length }"
@@ -668,8 +725,8 @@ onUnmounted(() => {
           class="icon-button"
           type="button"
           :disabled="actionsBlocked"
-          aria-label="清除待恢复记录"
-          title="清除待恢复记录"
+          :aria-label="text.clearHistory"
+          :title="text.clearHistory"
           @click="dismissRestoreHistory"
         >
           <Eraser :size="16" aria-hidden="true" />
@@ -677,14 +734,14 @@ onUnmounted(() => {
 
         <button class="button button-primary" type="button" :disabled="actionsBlocked" @click="chooseFonts">
           <FilePlus2 :size="17" />
-          选择字体
+          {{ text.chooseFonts }}
         </button>
       </div>
     </header>
 
     <main class="content">
       <p v-if="snapshot.sessionWarning" class="session-warning" role="status">
-        {{ snapshot.sessionWarning }}
+        {{ messageFor(snapshot.sessionWarning) }}
       </p>
       <div class="list-toolbar">
         <div class="list-toolbar-start">
@@ -693,19 +750,19 @@ onUnmounted(() => {
               type="checkbox"
               :checked="allVisibleSelected"
               :disabled="filteredFonts.length === 0"
-              aria-label="全选当前列表"
+              :aria-label="text.selectAllVisible"
               @change="toggleAllVisible(($event.target as HTMLInputElement).checked)"
             />
-            <span>全选</span>
+            <span>{{ text.selectAll }}</span>
           </label>
 
           <label class="sort-control">
-            <span>排序</span>
-            <select v-model="sortMode" data-testid="font-sort" aria-label="字体排序">
-              <option value="name-asc">名称（升序）</option>
-              <option value="name-desc">名称（降序）</option>
-              <option value="loaded-at-asc">加载时间（升序）</option>
-              <option value="loaded-at-desc">加载时间（降序）</option>
+            <span>{{ text.sort }}</span>
+            <select v-model="sortMode" data-testid="font-sort" :aria-label="text.sortFonts">
+              <option value="name-asc">{{ text.nameAsc }}</option>
+              <option value="name-desc">{{ text.nameDesc }}</option>
+              <option value="loaded-at-asc">{{ text.timeAsc }}</option>
+              <option value="loaded-at-desc">{{ text.timeDesc }}</option>
             </select>
           </label>
         </div>
@@ -717,20 +774,20 @@ onUnmounted(() => {
           @click="unloadSelected"
         >
           <Trash2 :size="16" />
-          卸载所选（{{ selectedPaths.size }}）
+          {{ text.unloadSelected(selectedPaths.size) }}
         </button>
       </div>
 
       <div class="font-table" :class="{ 'is-empty': filteredFonts.length === 0 }">
         <div class="table-head" aria-hidden="true">
           <span></span>
-          <span>字体文件 / Family name</span>
-          <span>加载时间</span>
+          <span>{{ text.fontHeading }}</span>
+          <span>{{ text.loadedAt }}</span>
           <span></span>
         </div>
 
         <div v-if="filteredFonts.length === 0" class="empty-state">
-          <span>{{ searchTerm ? "没有匹配的字体" : "尚未加载字体" }}</span>
+          <span>{{ searchTerm ? text.noMatches : text.noFonts }}</span>
         </div>
 
         <div
@@ -742,17 +799,17 @@ onUnmounted(() => {
           <input
             type="checkbox"
             :checked="selectedPaths.has(font.canonicalPath)"
-            :aria-label="`选择 ${font.fileName}`"
+            :aria-label="text.selectFont(font.fileName)"
             @change="setSelection(font.canonicalPath, ($event.target as HTMLInputElement).checked)"
           />
-          <FontFamilies :font="font" :matching-families="matchingFamilies" />
+          <FontFamilies :font="font" :matching-families="matchingFamilies" :text="text" />
           <time :datetime="font.loadedAt">{{ loadedTime(font.loadedAt) }}</time>
           <button
             class="icon-button row-action"
             type="button"
             :disabled="actionsBlocked"
-            :aria-label="`卸载 ${font.fileName}`"
-            :title="`卸载 ${font.fileName}`"
+            :aria-label="text.unloadFont(font.fileName)"
+            :title="text.unloadFont(font.fileName)"
             @click="unloadOne(font.canonicalPath)"
           >
             <Trash2 :size="16" />
@@ -781,8 +838,8 @@ onUnmounted(() => {
             v-if="!busy"
             class="icon-button status-dismiss"
             type="button"
-            aria-label="关闭提示"
-            title="关闭提示"
+            :aria-label="text.dismissStatus"
+            :title="text.dismissStatus"
             @click="dismissStatus"
           >
             <X :size="14" />
@@ -793,9 +850,9 @@ onUnmounted(() => {
             <AlertTriangle :size="15" />
             <span>
               <strong v-if="error.path || error.code === 'session_log_failed'">
-                {{ error.path || "会话日志" }}
+                {{ error.path || text.sessionLog }}
               </strong>
-              {{ error.message }}
+              {{ messageFor(error) }}
             </span>
           </li>
         </ul>
@@ -812,22 +869,22 @@ onUnmounted(() => {
       <AlertTriangle :size="22" />
       <div>
         <h2 id="exit-dialog-title">
-          {{ exitSessionSaveFailed ? "退出前会话保存失败" : "部分字体卸载失败" }}
+          {{ exitSessionSaveFailed ? text.exitSaveFailed : text.exitUnloadFailed }}
         </h2>
         <ul>
           <li v-for="error in exitErrors" :key="`${error.path}-${error.code}`">
-            <strong>{{ error.path || "会话日志" }}</strong>
-            <span>{{ error.message }}</span>
+            <strong>{{ error.path || text.sessionLog }}</strong>
+            <span>{{ messageFor(error) }}</span>
           </li>
         </ul>
-        <p v-if="exitRetryError" class="exit-retry-error" role="alert">{{ exitRetryError }}</p>
+        <p v-if="exitRetryError" class="exit-retry-error" role="alert">{{ exitRetryError(text) }}</p>
         <div class="dialog-actions">
           <button class="button button-secondary" type="button" :disabled="busy" @click="retryExit(true)">
-            仍然退出
+            {{ text.forceExit }}
           </button>
           <button ref="retryButton" class="button button-primary" type="button" autofocus :disabled="busy" @click="retryExit(false)">
             <RotateCcw :size="16" />
-            {{ exitSessionSaveFailed ? "重试退出" : "重试卸载" }}
+            {{ exitSessionSaveFailed ? text.retryExit : text.retryUnload }}
           </button>
         </div>
       </div>

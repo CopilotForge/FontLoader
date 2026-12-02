@@ -124,6 +124,11 @@ h1 {
   gap: 8px;
 }
 
+.header-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .search-field {
   display: grid;
   grid-template-columns: auto minmax(120px, 220px) auto;
@@ -243,7 +248,8 @@ h1 {
   background: var(--surface-muted);
 }
 
-.theme-toggle {
+.theme-toggle,
+.language-toggle {
   flex: 0 0 30px;
 }
 

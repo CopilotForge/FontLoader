@@ -1,5 +1,5 @@
 import { flushPromises, mount } from "@vue/test-utils";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AlertTriangle, CheckCircle2, CircleX } from "lucide-vue-next";
 import App from "./App.vue";
 import type {
@@ -53,7 +53,13 @@ function mockInitial(snapshot: AppSnapshot) {
   });
 }
 
+function setBrowserLocale(locale: string) {
+  Object.defineProperty(navigator, "language", { configurable: true, value: locale });
+}
+
 describe("App", () => {
+  const originalLanguage = Object.getOwnPropertyDescriptor(navigator, "language");
+
   beforeEach(() => {
     confirm.mockReset();
     invoke.mockReset();
@@ -61,6 +67,76 @@ describe("App", () => {
     listen.mockResolvedValue(() => {});
     open.mockReset();
     localStorage.clear();
+    setBrowserLocale("zh-CN");
+  });
+
+  afterEach(() => {
+    if (originalLanguage) {
+      Object.defineProperty(navigator, "language", originalLanguage);
+    } else {
+      Reflect.deleteProperty(navigator, "language");
+    }
+  });
+
+  it.each([
+    ["zh-CN", "zh-CN", "尚未加载字体"],
+    ["zh-TW", "zh-CN", "尚未加载字体"],
+    ["ja-JP", "en", "No fonts loaded"],
+  ])("uses %s to choose the initial interface language", async (locale, language, emptyState) => {
+    setBrowserLocale(locale);
+    mockInitial(emptySnapshot());
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.get(".empty-state").text()).toBe(emptyState);
+    expect(document.documentElement.lang).toBe(language);
+    wrapper.unmount();
+  });
+
+  it("updates the UI and active messages, then remembers the chosen language", async () => {
+    mockInitial({
+      ...emptySnapshot(),
+      sessionWarning: {
+        message: "Could not read the active session log.",
+        messageZhCn: "无法读取活动会话记录。",
+      },
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('[data-testid="load-last-fonts"]').trigger("click");
+    await wrapper.get('button[aria-label="Switch to English"]').trigger("click");
+
+    expect(wrapper.get(".session-warning").text()).toBe("Could not read the active session log.");
+    expect(wrapper.get(".status-summary").text()).toBe("No fonts from the last session. Choose fonts to load.");
+    expect(wrapper.get("input[type=search]").attributes("placeholder")).toBe("Search fonts");
+    expect(wrapper.find('button[aria-label="Interface font settings"]').exists()).toBe(true);
+    expect(document.documentElement.lang).toBe("en");
+    wrapper.unmount();
+
+    const reopened = mount(App);
+    await flushPromises();
+    expect(reopened.get(".empty-state").text()).toBe("No fonts loaded");
+    await reopened.get('button[aria-label="切换到中文"]').trigger("click");
+    expect(reopened.get(".empty-state").text()).toBe("尚未加载字体");
+    reopened.unmount();
+  });
+
+  it("uses the desktop language and sends changes to the native app", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    try {
+      mockInitial(emptySnapshot());
+      const wrapper = mount(App, { props: { initialLanguage: "en" } });
+      await flushPromises();
+      expect(wrapper.get(".empty-state").text()).toBe("No fonts loaded");
+
+      await wrapper.get('button[aria-label="切换到中文"]').trigger("click");
+      await flushPromises();
+      expect(invoke).toHaveBeenCalledWith("set_language", { language: "zh-CN" });
+      expect(wrapper.get(".empty-state").text()).toBe("尚未加载字体");
+      wrapper.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("switches and persists the selected theme", async () => {

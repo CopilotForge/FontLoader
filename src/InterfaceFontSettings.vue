@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { Type } from "lucide-vue-next";
+import type { Messages } from "./language";
+
+defineProps<{ text: Messages }>();
 
 const storageKey = "font-loader-interface-fonts";
 const dialog = ref<HTMLDialogElement>();
@@ -70,8 +73,8 @@ onMounted(() => {
   <button
     class="icon-button interface-font-toggle"
     type="button"
-    aria-label="界面字体设置"
-    title="界面字体设置"
+    :aria-label="text.interfaceFontSettings"
+    :title="text.interfaceFontSettings"
     aria-haspopup="dialog"
     @click="openSettings"
   >
@@ -81,10 +84,10 @@ onMounted(() => {
   <Teleport to="body">
     <dialog ref="dialog" class="interface-font-dialog" aria-labelledby="interface-font-title">
       <form @submit.prevent="saveFonts">
-        <h2 id="interface-font-title">界面字体</h2>
+        <h2 id="interface-font-title">{{ text.interfaceFonts }}</h2>
 
         <div class="interface-font-field">
-          <label for="interface-primary-font">主字体</label>
+          <label for="interface-primary-font">{{ text.primaryFont }}</label>
           <input
             id="interface-primary-font"
             v-model="primary"
@@ -95,24 +98,24 @@ onMounted(() => {
         </div>
 
         <div class="interface-font-field">
-          <label for="interface-fallback-fonts">回退字体</label>
+          <label for="interface-fallback-fonts">{{ text.fallbackFonts }}</label>
           <textarea
             id="interface-fallback-fonts"
             v-model="fallbacks"
             rows="4"
             aria-describedby="interface-fallback-help"
           ></textarea>
-          <p id="interface-fallback-help">输入字体族名称、字体全名或 PostScript 名，每行一个，按从上到下的顺序尝试。</p>
+          <p id="interface-fallback-help">{{ text.fallbackHelp }}</p>
         </div>
 
         <div class="dialog-actions">
           <button class="button button-secondary reset-fonts" type="button" @click="resetFonts">
-            恢复默认
+            {{ text.resetFonts }}
           </button>
           <button class="button button-secondary" type="button" @click="dialog?.close()">
-            取消
+            {{ text.cancel }}
           </button>
-          <button class="button button-primary" type="submit">保存</button>
+          <button class="button button-primary" type="submit">{{ text.save }}</button>
         </div>
       </form>
     </dialog>

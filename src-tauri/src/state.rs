@@ -1,6 +1,6 @@
 use crate::{
     font::{broadcast_font_change, parse_font, register_font, unregister_font},
-    models::{AppSnapshot, BatchResult, ExitResult, FontEntry, OperationError},
+    models::{AppSnapshot, BatchResult, ExitResult, FontEntry, LocalizedMessage, OperationError},
     session::{ActiveLog, SessionFiles},
 };
 use chrono::Utc;
@@ -16,7 +16,7 @@ struct CoreData {
     fonts: BTreeMap<String, FontEntry>,
     restore_candidates: Vec<String>,
     exit_errors: Vec<OperationError>,
-    session_warning: Option<String>,
+    session_warning: Option<LocalizedMessage>,
 }
 
 pub struct FontCore {
@@ -38,9 +38,9 @@ impl FontCore {
                 })?;
                 (
                     Vec::new(),
-                    Some(format!(
-                        "无法读取活动会话记录，原文件已保存在 {}。{error}",
-                        archived.display()
+                    Some(LocalizedMessage::new(
+                        format!("Could not read the active session log. The original file was saved to {}. {error}", archived.display()),
+                        format!("无法读取活动会话记录，原文件已保存在 {}。{error}", archived.display()),
                     )),
                 )
             }
@@ -128,7 +128,10 @@ impl FontCore {
                         result.errors.push(operation_error(
                             requested_path,
                             "file_missing",
-                            error.to_string(),
+                            LocalizedMessage::new(
+                                format!("Could not open the font file. {error}"),
+                                format!("无法打开字体文件。{error}"),
+                            ),
                         ));
                         break 'item;
                     }
@@ -189,7 +192,7 @@ impl FontCore {
                     file_name: canonical
                         .file_name()
                         .and_then(|value| value.to_str())
-                        .unwrap_or("未知文件")
+                        .unwrap_or("Unknown file")
                         .to_string(),
                     format: parsed.format,
                     faces: parsed.faces,
@@ -405,11 +408,15 @@ fn normalized_key(path: &str) -> String {
     path.replace('/', "\\").to_lowercase()
 }
 
-fn operation_error(path: impl Into<String>, code: &str, message: String) -> OperationError {
+fn operation_error(
+    path: impl Into<String>,
+    code: &str,
+    message: impl Into<LocalizedMessage>,
+) -> OperationError {
     OperationError {
         path: path.into(),
         code: code.to_string(),
-        message,
+        details: message.into(),
     }
 }
 
@@ -678,7 +685,10 @@ mod tests {
             let loaded = core.load_fonts_with_progress(paths.into(), |_| {});
             assert_eq!(loaded.errors.len(), 1, "{extension}: {:?}", loaded.errors);
             assert_eq!(loaded.errors[0].code, "invalid_font");
-            assert_eq!(loaded.errors[0].message, "TTC 字体面偏移表不完整");
+            assert_eq!(
+                loaded.errors[0].details.message_zh_cn.as_deref(),
+                Some("TTC 字体面偏移表不完整")
+            );
             assert_eq!(loaded.changed.len(), 1);
 
             let unloaded = core.unload_fonts_with_progress(loaded.changed.clone(), |_| {});

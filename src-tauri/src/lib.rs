@@ -1,11 +1,13 @@
 mod font;
+mod language;
 mod models;
 mod session;
 mod state;
 
+use language::Language;
 use models::{
     AppSnapshot, BatchCompletion, BatchProgress, BatchResult, ExitResult, InitialState,
-    OperationError,
+    LocalizedMessage, OperationError,
 };
 use state::FontCore;
 use std::sync::{
@@ -41,6 +43,7 @@ struct WindowBounds {
 
 struct AppState {
     core: FontCore,
+    language: Mutex<Language>,
     ui: Mutex<UiState>,
     operation: tauri::async_runtime::Mutex<()>,
     window_status: Mutex<WindowStatus>,
@@ -57,10 +60,11 @@ struct UiState {
 }
 
 impl AppState {
-    fn new(core: FontCore) -> Self {
+    fn new(core: FontCore, language: Language) -> Self {
         let snapshot = core.snapshot();
         Self {
             core,
+            language: Mutex::new(language),
             ui: Mutex::new(UiState {
                 snapshot,
                 progress: None,
@@ -75,16 +79,50 @@ impl AppState {
         }
     }
 
-    fn try_operation(&self) -> Result<impl std::ops::Deref<Target = ()> + '_, String> {
-        let guard = self
-            .operation
-            .try_lock()
-            .map_err(|_| "当前正在处理字体，请稍后再试".to_string())?;
+    fn try_operation(&self) -> Result<impl std::ops::Deref<Target = ()> + '_, LocalizedMessage> {
+        let guard = self.operation.try_lock().map_err(|_| {
+            LocalizedMessage::new(
+                "Wait for the current font operation to finish, then try again.",
+                "当前正在处理字体，请稍后再试",
+            )
+        })?;
         if self.exit_requested.load(Ordering::SeqCst) {
-            return Err("FontLoader 正在退出".to_string());
+            return Err(LocalizedMessage::new(
+                "FontLoader is quitting.",
+                "FontLoader 正在退出",
+            ));
         }
         Ok(guard)
     }
+}
+
+#[tauri::command]
+fn get_language(state: State<'_, AppState>) -> Language {
+    *state.language.lock().unwrap()
+}
+
+#[tauri::command]
+fn set_language(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    language: Language,
+) -> Result<(), String> {
+    let tray = app.tray_by_id(TRAY_ID);
+    let menu = tray
+        .as_ref()
+        .map(|_| tray_menu(&app, language))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let app_data_dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
+    language
+        .save(&app_data_dir)
+        .map_err(|error| error.to_string())?;
+    if let (Some(tray), Some(menu)) = (tray, menu) {
+        tray.set_menu(Some(menu))
+            .map_err(|error| error.to_string())?;
+    }
+    *state.language.lock().unwrap() = language;
+    Ok(())
 }
 
 #[tauri::command]
@@ -129,21 +167,27 @@ enum Batch {
 }
 
 #[tauri::command]
-async fn load_fonts(app: AppHandle, paths: Vec<String>) -> Result<BatchCompletion, String> {
+async fn load_fonts(
+    app: AppHandle,
+    paths: Vec<String>,
+) -> Result<BatchCompletion, LocalizedMessage> {
     run_batch(app, Batch::Load(paths)).await
 }
 
 #[tauri::command]
-async fn unload_fonts(app: AppHandle, paths: Vec<String>) -> Result<BatchCompletion, String> {
+async fn unload_fonts(
+    app: AppHandle,
+    paths: Vec<String>,
+) -> Result<BatchCompletion, LocalizedMessage> {
     run_batch(app, Batch::Unload(paths)).await
 }
 
 #[tauri::command]
-async fn restore_last_session(app: AppHandle) -> Result<BatchCompletion, String> {
+async fn restore_last_session(app: AppHandle) -> Result<BatchCompletion, LocalizedMessage> {
     run_batch(app, Batch::Restore).await
 }
 
-async fn run_batch(app: AppHandle, batch: Batch) -> Result<BatchCompletion, String> {
+async fn run_batch(app: AppHandle, batch: Batch) -> Result<BatchCompletion, LocalizedMessage> {
     let state = app.state::<AppState>();
     let _operation = state.try_operation()?;
     let progress = {
@@ -196,7 +240,7 @@ async fn run_batch(app: AppHandle, batch: Batch) -> Result<BatchCompletion, Stri
             errors: vec![OperationError {
                 path: String::new(),
                 code: "operation_failed".to_string(),
-                message: error.to_string(),
+                details: error.to_string().into(),
             }],
             ..BatchResult::default()
         });
@@ -216,12 +260,12 @@ async fn run_batch(app: AppHandle, batch: Batch) -> Result<BatchCompletion, Stri
 }
 
 #[tauri::command]
-fn dismiss_last_session(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
+fn dismiss_last_session(state: State<'_, AppState>) -> Result<AppSnapshot, LocalizedMessage> {
     let _operation = state.try_operation()?;
     let snapshot = state
         .core
         .dismiss_last_session()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| LocalizedMessage::from(error.to_string()))?;
     let mut ui = state.ui.lock().unwrap();
     ui.snapshot = snapshot.clone();
     ui.completion = None;
@@ -495,18 +539,29 @@ fn recover_failed_exit(app: &AppHandle) {
     open_main_window(app);
 }
 
+fn tray_menu(app: &AppHandle, language: Language) -> tauri::Result<Menu<tauri::Wry>> {
+    let open = MenuItem::with_id(
+        app,
+        "open",
+        language.text("Open", "打开"),
+        true,
+        None::<&str>,
+    )?;
+    let quit = MenuItem::with_id(
+        app,
+        "quit",
+        language.text("Unload all and quit", "卸载全部并退出"),
+        true,
+        None::<&str>,
+    )?;
+    Menu::with_items(app, &[&open, &quit])
+}
+
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "打开", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "卸载全部并退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
-    let count = app
-        .state::<AppState>()
-        .ui
-        .lock()
-        .unwrap()
-        .snapshot
-        .fonts
-        .len();
+    let state = app.state::<AppState>();
+    let language = *state.language.lock().unwrap();
+    let menu = tray_menu(app, language)?;
+    let count = state.ui.lock().unwrap().snapshot.fonts.len();
 
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_icon())
@@ -573,6 +628,8 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            get_language,
+            set_language,
             get_initial_state,
             get_batch_completion,
             acknowledge_batch_completion,
@@ -585,8 +642,9 @@ pub fn run() {
         ])
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
+            let language = Language::initial(&app_data_dir);
             let core = FontCore::new(app_data_dir)?;
-            app.manage(AppState::new(core));
+            app.manage(AppState::new(core, language));
             setup_tray(app.handle())?;
             Ok(())
         })
