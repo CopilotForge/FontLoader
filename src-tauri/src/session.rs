@@ -67,18 +67,20 @@ impl SessionFiles {
         Ok(archive.keep().join(file_name))
     }
 
-    pub fn take_last(&self, active: &[String]) -> io::Result<Vec<String>> {
+    pub fn restore_paths(&self, active: &[String]) -> io::Result<Vec<String>> {
         let previous: PathLog =
             read_log(&self.last_path, |bytes| serde_json::from_slice(bytes)).unwrap_or_default();
-        if !previous.paths.is_empty() {
-            fs::remove_file(&self.last_path)?;
-            // Legacy logs may contain older pending fonts. A saved exit snapshot
-            // includes even the fonts already unloaded during a partial cleanup.
-            if active.is_empty() || previous.saved_on_exit {
-                return Ok(previous.paths);
-            }
+        let paths = if active.is_empty() || (previous.saved_on_exit && !previous.paths.is_empty()) {
+            previous.paths
+        } else {
+            active.to_vec()
+        };
+        // Keep the full snapshot after partial exit cleanup. Consume only the
+        // exit marker so a later interrupted session can replace these paths.
+        if previous.saved_on_exit || !active.is_empty() {
+            write_paths(&self.last_path, &paths, false)?;
         }
-        Ok(active.to_vec())
+        Ok(paths)
     }
 
     pub fn start_active_batch(&self, paths: &[String]) -> io::Result<ActiveLog> {
@@ -90,7 +92,7 @@ impl SessionFiles {
     }
 
     pub fn write_last(&self, paths: &[String]) -> io::Result<()> {
-        write_paths(&self.last_path, paths, true).map(drop)
+        write_paths(&self.last_path, paths, !paths.is_empty()).map(drop)
     }
 }
 
@@ -143,8 +145,8 @@ mod tests {
 
         let active = files.read_active().unwrap();
         assert_eq!(active, paths[..1]);
-        assert_eq!(files.take_last(&active).unwrap(), paths);
-        assert!(files.take_last(&[]).unwrap().is_empty());
+        assert_eq!(files.restore_paths(&active).unwrap(), paths);
+        assert_eq!(files.restore_paths(&[]).unwrap(), paths);
     }
 
     #[test]
@@ -153,7 +155,8 @@ mod tests {
         let files = SessionFiles::new(directory.path().to_path_buf()).unwrap();
         fs::write(&files.last_path, br#"{"paths":["old.ttf"]}"#).unwrap();
         let active = ["current.ttf".to_string()];
-        assert_eq!(files.take_last(&active).unwrap(), active);
+        assert_eq!(files.restore_paths(&active).unwrap(), active);
+        assert_eq!(files.restore_paths(&[]).unwrap(), active);
     }
 
     #[test]

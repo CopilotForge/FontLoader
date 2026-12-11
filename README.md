@@ -12,7 +12,7 @@
 - Drag and drop `.ttf`, `.otf`, and `.ttc` files to import them.
 - Import and unload fonts in batches, or search, select, and manage them individually.
 - Load fonts for the current Windows session without copying them to the system font directory or installing them permanently.
-- Restore fonts from the previous session and unload managed fonts automatically before exit.
+- Restore the last saved font list and unload managed fonts automatically before exit.
 - Customize the interface with a primary font and an ordered list of fallback fonts.
 
 FontLoader loads `.ttf`, `.otf`, and `.ttc` files through the Windows session-level font API. Fonts become available to other applications during the current session without being copied to the system font directory or installed permanently.
@@ -56,7 +56,7 @@ The release executable is written to Cargo's release target directory, normally 
 2. Review the loaded fonts in the list. Duplicate files are skipped. Each family shows one name, preferring English when available. Copy it with the button beside the style label. You can also search by localized family names. TTC collections group faces by family. Expand the list to view the remaining families.
 3. Use search and selection controls to find fonts and unload them individually or in batches. Batch operations show progress and a summary, with details for any failures.
 4. Minimize the window to the taskbar. Restore it from the taskbar or the tray icon to continue with the same search and selection.
-5. Click “Load last fonts” in the header to restore all fonts that were still loaded when you last quit. The badge counts the files left to restore. You can retry failed files during the current session. To clear the pending entries, click the eraser next to the button and confirm.
+5. Click “Load last fonts” in the header to restore the last saved list. When you quit with fonts loaded, they replace the saved list. Quitting with an empty list keeps the previous list and count. To clear the saved list, click the eraser next to the button and confirm.
 6. Click “Interface font settings” in the header. For local fonts, enter a family name, full font name, or PostScript name. List fallback fonts one per line in priority order. Click “Save” to apply your choices immediately and keep them for the next launch. To return to the default fonts, click “Restore defaults”, then “Save”.
 
 Font registration is temporary: FontLoader does not copy font files, modify the registry, or provide permanent font installation. A restart of Windows removes the session-level registrations.

@@ -52,7 +52,7 @@ impl FontCore {
                 ));
             }
         };
-        let mut candidates = session.take_last(&active)?;
+        let mut candidates = session.restore_paths(&active)?;
         let mut seen = HashSet::new();
         candidates.retain(|path| seen.insert(normalized_key(path)));
 
@@ -282,10 +282,11 @@ impl FontCore {
         result
     }
 
-    pub fn dismiss_last_session(&self) -> AppSnapshot {
+    pub fn dismiss_last_session(&self) -> io::Result<AppSnapshot> {
         let mut data = self.data.lock().unwrap();
+        self.session.write_last(&[])?;
         data.restore_candidates.clear();
-        snapshot_from(&data)
+        Ok(snapshot_from(&data))
     }
 
     pub fn prepare_exit(&self, force: bool) -> ExitResult {
@@ -304,7 +305,7 @@ impl FontCore {
             .collect::<Vec<_>>();
         let mut errors = Vec::new();
         // Retrying cleanup must keep the snapshot from before the first unload.
-        if !data.exit_snapshot_saved {
+        if !paths.is_empty() && !data.exit_snapshot_saved {
             match self.session.write_last(&paths) {
                 Ok(()) => data.exit_snapshot_saved = true,
                 Err(error) => {
@@ -396,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_exit_discards_pending_fonts() {
+    fn empty_exits_keep_the_last_nonempty_session_until_cleared() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().to_path_buf();
         let files = SessionFiles::new(root.clone()).unwrap();
@@ -410,6 +411,18 @@ mod tests {
         assert_eq!(failed.snapshot.restore_candidates, [missing.clone()]);
         assert!(core.prepare_exit(false).exiting);
 
+        let skipped = FontCore::new(root.clone()).unwrap();
+        assert_eq!(skipped.snapshot().restore_candidates, [missing.clone()]);
+        assert!(skipped.prepare_exit(false).exiting);
+
+        let restarted = FontCore::new(root.clone()).unwrap();
+        assert_eq!(restarted.snapshot().restore_candidates, [missing]);
+        assert!(restarted
+            .dismiss_last_session()
+            .unwrap()
+            .restore_candidates
+            .is_empty());
+        assert!(restarted.prepare_exit(false).exiting);
         assert!(FontCore::new(root)
             .unwrap()
             .snapshot()
@@ -471,15 +484,14 @@ mod tests {
             [first_path.clone(), second_path.clone()]
         );
         let restored = core.restore_last_session_with_progress(|_| {});
-        assert_eq!(restored.changed, [first_path, second_path]);
+        assert_eq!(restored.changed, [first_path.clone(), second_path.clone()]);
         let unloaded = core.unload_fonts_with_progress(restored.changed, |_| {});
         assert!(unloaded.errors.is_empty());
         assert!(core.prepare_exit(false).exiting);
-        assert!(FontCore::new(root)
-            .unwrap()
-            .snapshot()
-            .restore_candidates
-            .is_empty());
+        assert_eq!(
+            FontCore::new(root).unwrap().snapshot().restore_candidates,
+            [first_path, second_path]
+        );
     }
 
     #[test]
