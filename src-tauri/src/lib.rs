@@ -31,7 +31,7 @@ const MIN_WINDOW_HEIGHT: u32 = 480;
 enum WindowStatus {
     Closed,
     Creating,
-    Destroying { reopen: bool },
+    Destroying,
     Open,
 }
 
@@ -316,7 +316,7 @@ async fn exit_application(
             }
             let state = cleanup_app.state::<AppState>();
             let mut status = state.window_status.lock().unwrap();
-            if matches!(*status, WindowStatus::Destroying { .. }) {
+            if *status == WindowStatus::Destroying {
                 *status = WindowStatus::Closed;
             }
         }
@@ -441,67 +441,18 @@ fn open_main_window(app: &AppHandle) {
     if state.exit_requested.load(Ordering::SeqCst) {
         return;
     }
-    let mut status = state.window_status.lock().unwrap();
-
-    match *status {
+    let status = *state.window_status.lock().unwrap();
+    match status {
         WindowStatus::Open => {
-            drop(status);
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
             }
         }
-        WindowStatus::Creating => {}
-        WindowStatus::Closed => {
-            drop(status);
-            create_main_window(app);
-        }
-        WindowStatus::Destroying { .. } => {
-            *status = WindowStatus::Destroying { reopen: true };
-        }
+        WindowStatus::Closed => create_main_window(app),
+        WindowStatus::Creating | WindowStatus::Destroying => {}
     }
-}
-
-fn destroy_minimized_window(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    let mut status = state.window_status.lock().unwrap();
-    if *status != WindowStatus::Open {
-        return;
-    }
-    *status = WindowStatus::Destroying { reopen: false };
-    drop(status);
-
-    let Some(window) = app.get_webview_window("main") else {
-        *state.window_status.lock().unwrap() = WindowStatus::Closed;
-        return;
-    };
-    if window.destroy().is_err() {
-        *state.window_status.lock().unwrap() = WindowStatus::Open;
-        return;
-    }
-
-    let app = app.clone();
-    std::thread::spawn(move || {
-        while app.get_webview_window("main").is_some() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-
-        let should_reopen = {
-            let state = app.state::<AppState>();
-            let mut status = state.window_status.lock().unwrap();
-            match *status {
-                WindowStatus::Destroying { reopen } => {
-                    *status = WindowStatus::Closed;
-                    reopen
-                }
-                _ => false,
-            }
-        };
-        if should_reopen {
-            create_main_window(&app);
-        }
-    });
 }
 
 fn request_application_exit(app: AppHandle) {
@@ -524,7 +475,7 @@ fn dismiss_exit_ui(app: &AppHandle, destroy_window: bool) -> tauri::Result<bool>
         window.hide()?;
         return Ok(false);
     }
-    *state.window_status.lock().unwrap() = WindowStatus::Destroying { reopen: false };
+    *state.window_status.lock().unwrap() = WindowStatus::Destroying;
     if let Err(error) = window.destroy() {
         *state.window_status.lock().unwrap() = WindowStatus::Open;
         return Err(error);
@@ -663,7 +614,7 @@ pub fn run() {
                         request_application_exit(window.app_handle().clone());
                     }
                 }
-                WindowEvent::Moved(position) => {
+                WindowEvent::Moved(position) if !window.is_minimized().unwrap_or(false) => {
                     let size = window.outer_size().unwrap_or(PhysicalSize::new(920, 620));
                     if size.width >= MIN_WINDOW_WIDTH && size.height >= MIN_WINDOW_HEIGHT {
                         *state.window_bounds.lock().unwrap() = Some(WindowBounds {
@@ -672,10 +623,8 @@ pub fn run() {
                         });
                     }
                 }
-                WindowEvent::Resized(size) => {
-                    if window.is_minimized().unwrap_or(false) {
-                        destroy_minimized_window(window.app_handle());
-                    } else if size.width >= MIN_WINDOW_WIDTH && size.height >= MIN_WINDOW_HEIGHT {
+                WindowEvent::Resized(size) if !window.is_minimized().unwrap_or(false) => {
+                    if size.width >= MIN_WINDOW_WIDTH && size.height >= MIN_WINDOW_HEIGHT {
                         let position = window
                             .outer_position()
                             .unwrap_or(PhysicalPosition::new(0, 0));

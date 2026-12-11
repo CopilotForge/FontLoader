@@ -15,6 +15,7 @@ use std::{
 struct CoreData {
     fonts: BTreeMap<String, FontEntry>,
     restore_candidates: Vec<String>,
+    exit_snapshot_saved: bool,
     exit_errors: Vec<OperationError>,
     session_warning: Option<LocalizedMessage>,
 }
@@ -51,19 +52,9 @@ impl FontCore {
                 ));
             }
         };
-        let previous = session.read_last().unwrap_or_default();
-        let mut candidates = Vec::new();
+        let mut candidates = session.restore_paths(&active)?;
         let mut seen = HashSet::new();
-
-        for path in active.iter().chain(previous.iter()) {
-            let key = normalized_key(path);
-            if seen.insert(key) {
-                candidates.push(path.clone());
-            }
-        }
-        if !active.is_empty() && candidates != previous {
-            session.write_last(&candidates)?;
-        }
+        candidates.retain(|path| seen.insert(normalized_key(path)));
 
         let mut cleaned_any = false;
         for path in &active {
@@ -207,32 +198,16 @@ impl FontCore {
         }
 
         drop(active_log);
-        let remaining = data
-            .restore_candidates
-            .iter()
-            .filter(|path| {
-                let key = normalized_key(path);
-                !loaded_paths.contains(&key) && !data.fonts.contains_key(&key)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let candidates_changed = remaining.len() != data.restore_candidates.len();
-        let saved = if needs_snapshot {
-            self.session.write_active(&active_paths)
-        } else {
-            Ok(())
-        };
-        let saved = saved.and_then(|()| {
-            if candidates_changed {
-                self.session.write_last(&remaining)?;
-                data.restore_candidates = remaining;
-            }
-            Ok(())
+        data.restore_candidates.retain(|path| {
+            let key = normalized_key(path);
+            !loaded_paths.contains(&key) && !data.fonts.contains_key(&key)
         });
-        if let Err(error) = saved {
-            result
-                .errors
-                .push(operation_error("", "session_log_failed", error.to_string()));
+        if needs_snapshot {
+            if let Err(error) = self.session.write_active(&active_paths) {
+                result
+                    .errors
+                    .push(operation_error("", "session_log_failed", error.to_string()));
+            }
         }
         result.snapshot = snapshot_from(data);
         result
@@ -328,22 +303,21 @@ impl FontCore {
             .values()
             .map(|entry| entry.canonical_path.clone())
             .collect::<Vec<_>>();
-        let mut restore_paths = paths.clone();
-        restore_paths.extend(
-            data.restore_candidates
-                .iter()
-                .filter(|path| !data.fonts.contains_key(&normalized_key(path)))
-                .cloned(),
-        );
         let mut errors = Vec::new();
-        if let Err(error) = self.session.write_last(&restore_paths) {
-            errors.push(operation_error("", "session_log_failed", error.to_string()));
-            if !force {
-                data.exit_errors = errors.clone();
-                return ExitResult {
-                    exiting: false,
-                    errors,
-                };
+        // Retrying cleanup must keep the snapshot from before the first unload.
+        if !paths.is_empty() && !data.exit_snapshot_saved {
+            match self.session.write_last(&paths) {
+                Ok(()) => data.exit_snapshot_saved = true,
+                Err(error) => {
+                    errors.push(operation_error("", "session_log_failed", error.to_string()));
+                    if !force {
+                        data.exit_errors = errors.clone();
+                        return ExitResult {
+                            exiting: false,
+                            errors,
+                        };
+                    }
+                }
             }
         }
         let batch = self.unload_fonts(&mut data, paths, progress);
@@ -357,17 +331,6 @@ impl FontCore {
                 errors,
             }
         } else {
-            let mut seen: HashSet<_> = data
-                .restore_candidates
-                .iter()
-                .map(|path| normalized_key(path))
-                .collect();
-            data.restore_candidates.extend(
-                batch
-                    .changed
-                    .into_iter()
-                    .filter(|path| seen.insert(normalized_key(path))),
-            );
             data.exit_errors = errors.clone();
             ExitResult {
                 exiting: false,
@@ -434,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_pending_history_across_empty_exits_until_dismissed() {
+    fn empty_exits_keep_the_last_nonempty_session_until_cleared() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().to_path_buf();
         let files = SessionFiles::new(root.clone()).unwrap();
@@ -447,6 +410,10 @@ mod tests {
         assert_eq!(failed.errors[0].code, "file_missing");
         assert_eq!(failed.snapshot.restore_candidates, [missing.clone()]);
         assert!(core.prepare_exit(false).exiting);
+
+        let skipped = FontCore::new(root.clone()).unwrap();
+        assert_eq!(skipped.snapshot().restore_candidates, [missing.clone()]);
+        assert!(skipped.prepare_exit(false).exiting);
 
         let restarted = FontCore::new(root.clone()).unwrap();
         assert_eq!(restarted.snapshot().restore_candidates, [missing]);
@@ -465,7 +432,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn restores_only_pending_fonts_after_a_partial_failure() {
+    fn restores_only_fonts_loaded_at_exit_after_a_partial_failure() {
         let fonts_dir = PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("Fonts");
         let source = fs::read_dir(fonts_dir)
             .unwrap()
@@ -485,7 +452,7 @@ mod tests {
         let second_path = second.to_string_lossy().into_owned();
         fs::copy(&source, &first).unwrap();
         files
-            .write_last(&[first_path, second_path.clone()])
+            .write_last(&[first_path.clone(), second_path.clone()])
             .unwrap();
 
         let core = FontCore::new(root.clone()).unwrap();
@@ -493,37 +460,38 @@ mod tests {
         assert_eq!(partial.changed.len(), 1);
         assert_eq!(partial.errors[0].code, "file_missing");
         assert_eq!(partial.snapshot.restore_candidates, [second_path.clone()]);
-        assert_eq!(files.read_last().unwrap(), [second_path.clone()]);
 
         assert!(core.prepare_exit(false).exiting);
         let core = FontCore::new(root.clone()).unwrap();
-        assert_eq!(core.snapshot().restore_candidates.len(), 2);
-        let partial = core.restore_last_session_with_progress(|_| {});
-        assert_eq!(partial.changed.len(), 1);
-        assert_eq!(partial.snapshot.restore_candidates, [second_path]);
+        assert_eq!(core.snapshot().restore_candidates, [first_path.clone()]);
+        let restored = core.restore_last_session_with_progress(|_| {});
+        assert_eq!(restored.changed, [first_path.clone()]);
+        assert!(restored.snapshot.restore_candidates.is_empty());
         fs::copy(source, second).unwrap();
-        let retried = core.restore_last_session_with_progress(|_| {});
-        assert!(retried.errors.is_empty());
-        assert_eq!(retried.changed.len(), 1);
-        assert!(retried.skipped.is_empty());
-        assert!(retried.snapshot.restore_candidates.is_empty());
+        let added = core.load_fonts_with_progress(vec![second_path.clone()], |_| {});
+        assert!(added.errors.is_empty());
 
-        let unloaded = core.unload_fonts_with_progress(
-            retried
-                .snapshot
-                .fonts
-                .into_iter()
-                .map(|font| font.canonical_path)
-                .collect(),
-            |_| {},
+        super::unregister_font(&first).unwrap();
+        let failed_exit = core.prepare_exit(false);
+        assert!(!failed_exit.exiting);
+        assert_eq!(failed_exit.errors[0].code, "system_unload_failed");
+        assert_eq!(core.snapshot().fonts.len(), 1);
+        assert!(core.prepare_exit(true).exiting);
+
+        let core = FontCore::new(root.clone()).unwrap();
+        assert_eq!(
+            core.snapshot().restore_candidates,
+            [first_path.clone(), second_path.clone()]
         );
+        let restored = core.restore_last_session_with_progress(|_| {});
+        assert_eq!(restored.changed, [first_path.clone(), second_path.clone()]);
+        let unloaded = core.unload_fonts_with_progress(restored.changed, |_| {});
         assert!(unloaded.errors.is_empty());
         assert!(core.prepare_exit(false).exiting);
-        assert!(FontCore::new(root)
-            .unwrap()
-            .snapshot()
-            .restore_candidates
-            .is_empty());
+        assert_eq!(
+            FontCore::new(root).unwrap().snapshot().restore_candidates,
+            [first_path, second_path]
+        );
     }
 
     #[test]
@@ -586,6 +554,7 @@ mod tests {
         });
         let state_dir = root.join("state");
         let files = SessionFiles::new(state_dir.clone()).unwrap();
+        files.write_last(&paths[2..]).unwrap();
 
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -610,7 +579,6 @@ mod tests {
         assert_eq!(active, paths[..2]);
         assert_eq!(core.snapshot().restore_candidates, paths[..2]);
         assert!(files.read_active().unwrap().is_empty());
-        assert_eq!(files.read_last().unwrap(), paths[..2]);
 
         let restored = core.restore_last_session_with_progress(|_| {});
         let compacted: serde_json::Value =
