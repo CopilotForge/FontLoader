@@ -265,10 +265,7 @@ async fn run_batch(app: AppHandle, batch: Batch) -> Result<BatchCompletion, Loca
 #[tauri::command]
 fn dismiss_last_session(state: State<'_, AppState>) -> Result<AppSnapshot, LocalizedMessage> {
     let _operation = state.try_operation()?;
-    let snapshot = state
-        .core
-        .dismiss_last_session()
-        .map_err(|error| LocalizedMessage::from(error.to_string()))?;
+    let snapshot = state.core.dismiss_last_session();
     let mut ui = state.ui.lock().unwrap();
     ui.snapshot = snapshot.clone();
     ui.completion = None;

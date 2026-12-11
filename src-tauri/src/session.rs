@@ -9,6 +9,8 @@ use tempfile::NamedTempFile;
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PathLog {
     paths: Vec<String>,
+    #[serde(default)]
+    saved_on_exit: bool,
 }
 
 pub struct ActiveLog(File);
@@ -38,7 +40,7 @@ impl SessionFiles {
     }
 
     pub fn read_active(&self) -> io::Result<Vec<String>> {
-        read_paths(&self.active_path, |bytes| {
+        read_log(&self.active_path, |bytes| {
             let mut reader = serde_json::Deserializer::from_slice(bytes);
             let mut paths = PathLog::deserialize(&mut reader)?.paths;
             let offset = reader.into_iter::<String>().byte_offset();
@@ -65,39 +67,47 @@ impl SessionFiles {
         Ok(archive.keep().join(file_name))
     }
 
-    pub fn read_last(&self) -> io::Result<Vec<String>> {
-        read_paths(&self.last_path, |bytes| {
-            serde_json::from_slice::<PathLog>(bytes).map(|log| log.paths)
-        })
+    pub fn take_last(&self, active: &[String]) -> io::Result<Vec<String>> {
+        let previous: PathLog =
+            read_log(&self.last_path, |bytes| serde_json::from_slice(bytes)).unwrap_or_default();
+        if !previous.paths.is_empty() {
+            fs::remove_file(&self.last_path)?;
+            // Legacy logs may contain older pending fonts. A saved exit snapshot
+            // includes even the fonts already unloaded during a partial cleanup.
+            if active.is_empty() || previous.saved_on_exit {
+                return Ok(previous.paths);
+            }
+        }
+        Ok(active.to_vec())
     }
 
     pub fn start_active_batch(&self, paths: &[String]) -> io::Result<ActiveLog> {
-        write_paths(&self.active_path, paths).map(ActiveLog)
+        write_paths(&self.active_path, paths, false).map(ActiveLog)
     }
 
     pub fn write_active(&self, paths: &[String]) -> io::Result<()> {
-        write_paths(&self.active_path, paths).map(drop)
+        write_paths(&self.active_path, paths, false).map(drop)
     }
 
     pub fn write_last(&self, paths: &[String]) -> io::Result<()> {
-        write_paths(&self.last_path, paths).map(drop)
+        write_paths(&self.last_path, paths, true).map(drop)
     }
 }
 
-fn read_paths(
+fn read_log<T: Default>(
     path: &Path,
-    decode: impl FnOnce(&[u8]) -> serde_json::Result<Vec<String>>,
-) -> io::Result<Vec<String>> {
+    decode: impl FnOnce(&[u8]) -> serde_json::Result<T>,
+) -> io::Result<T> {
     match fs::read(path) {
         Ok(bytes) => {
             decode(&bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
         Err(error) => Err(error),
     }
 }
 
-fn write_paths(path: &Path, paths: &[String]) -> io::Result<File> {
+fn write_paths(path: &Path, paths: &[String], saved_on_exit: bool) -> io::Result<File> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "日志路径无父目录"))?;
@@ -105,6 +115,7 @@ fn write_paths(path: &Path, paths: &[String]) -> io::Result<File> {
 
     let mut data = serde_json::to_vec_pretty(&PathLog {
         paths: paths.to_vec(),
+        saved_on_exit,
     })?;
     data.push(b'\n');
     let mut temporary = NamedTempFile::new_in(parent)?;
@@ -127,11 +138,22 @@ mod tests {
             "C:\\Fonts\\two.otf".to_string(),
         ];
 
-        files.write_active(&paths).unwrap();
-        files.write_last(&paths[..1]).unwrap();
+        files.write_active(&paths[..1]).unwrap();
+        files.write_last(&paths).unwrap();
 
-        assert_eq!(files.read_active().unwrap(), paths);
-        assert_eq!(files.read_last().unwrap(), paths[..1]);
+        let active = files.read_active().unwrap();
+        assert_eq!(active, paths[..1]);
+        assert_eq!(files.take_last(&active).unwrap(), paths);
+        assert!(files.take_last(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn interrupted_session_supersedes_legacy_pending_fonts() {
+        let directory = tempfile::tempdir().unwrap();
+        let files = SessionFiles::new(directory.path().to_path_buf()).unwrap();
+        fs::write(&files.last_path, br#"{"paths":["old.ttf"]}"#).unwrap();
+        let active = ["current.ttf".to_string()];
+        assert_eq!(files.take_last(&active).unwrap(), active);
     }
 
     #[test]
